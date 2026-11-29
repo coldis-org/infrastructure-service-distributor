@@ -47,6 +47,18 @@ docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:r
 Run it on any change to `nginx_update_threat_blocklist` or the `threat-blocklist*` files, and record
 the result in the local check (`tests=<passed>/<run>`).
 
+The ModSecurity multipart test runs inside a built `nginx` image, against its `/etc/modsecurity.d`
+(no network). To check a changed `modsecurity.conf` without a build, mount it into a released image
+and set `MODSEC_CONF` (see the script header):
+
+```bash
+docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
+  coldis/infrastructure-service-distributor-nginx:<tag> /test/modsecurity_multipart_test.sh
+```
+
+Run it on any change to the request body rules of `modsecurity.conf` (200002 to 200004), and record
+the result the same way.
+
 The pgbouncer test runs on the host with docker: a throwaway OpenLDAP and PostgreSQL, the image
 under test and a psql client on a private network (needs network once, for slapd and postgres):
 

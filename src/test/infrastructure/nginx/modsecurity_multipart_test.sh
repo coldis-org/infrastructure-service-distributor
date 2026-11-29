@@ -25,8 +25,17 @@ set -u
 MODSEC_CONF=${MODSEC_CONF:-/etc/modsecurity.d/modsecurity.conf}
 WORK=/tmp/modsecurity-test
 rm -rf "${WORK}" && cp -r /etc/modsecurity.d "${WORK}" || { echo "cannot copy /etc/modsecurity.d"; exit 2; }
-# Rendered the way nginx_variables does at boot.
-MODSEC_AUDIT_LOG=Off envsubst "\$MODSEC_AUDIT_LOG" < "${MODSEC_CONF}" > "${WORK}/modsecurity.conf"
+cp "${MODSEC_CONF}" "${WORK}/modsecurity.conf"
+# Rendered the way nginx_variables does at boot: every environment variable
+# (the image's ENV defaults) in every top-level file.
+ENV_VARIABLES=$(awk 'BEGIN{for(v in ENVIRON) print "$"v}')
+for FILE in "${WORK}"/*
+do
+	if [ -f "${FILE}" ]
+	then
+		envsubst "${ENV_VARIABLES}" < "${FILE}" > "${FILE}.rendered" && mv "${FILE}.rendered" "${FILE}"
+	fi
+done
 
 cat > /tmp/modsecurity-test-nginx.conf <<EOF
 load_module modules/ngx_http_modsecurity_module.so;

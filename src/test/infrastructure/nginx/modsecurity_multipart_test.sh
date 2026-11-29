@@ -25,7 +25,7 @@ set -u
 MODSEC_CONF=${MODSEC_CONF:-/etc/modsecurity.d/modsecurity.conf}
 WORK=/tmp/modsecurity-test
 rm -rf "${WORK}" && cp -r /etc/modsecurity.d "${WORK}" || { echo "cannot copy /etc/modsecurity.d"; exit 2; }
-cp "${MODSEC_CONF}" "${WORK}/modsecurity.conf"
+cp "${MODSEC_CONF}" "${WORK}/modsecurity.conf" || { echo "cannot copy ${MODSEC_CONF}"; exit 2; }
 # Rendered the way nginx_variables does at boot: every environment variable
 # (the image's ENV defaults) in every top-level file.
 ENV_VARIABLES=$(awk 'BEGIN{for(v in ENVIRON) print "$"v}')
@@ -125,6 +125,8 @@ check "our boundary inside a line is denied" "${CHROME}" "403 200004"
 # Known limit of libmodsecurity 3.0.17: a matched boundary after the unmatched
 # line resets MULTIPART_UNMATCHED_BOUNDARY from 1 to 2, the value every
 # well-formed browser body has, so no value of it tells the two apart.
+# When a libmodsecurity release tells them apart, expect "403 200004" here
+# instead of deleting the case.
 body "--${CHROME}\r\n${CD}\"a\"\r\n\r\nhello\r\n--other\r\n${CD}\"b\"\r\n\r\nx\r\n--${CHROME}--\r\n"
 check "known limit: a foreign boundary line before a CRLF-closed boundary passes" "${CHROME}" "200"
 

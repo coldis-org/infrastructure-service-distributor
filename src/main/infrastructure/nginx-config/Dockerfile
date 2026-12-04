@@ -1,5 +1,5 @@
 # From Nginx image.
-FROM coldis/infrastructure-service-distributor-nginx:1.9.14
+FROM coldis/infrastructure-service-distributor-nginx:1.9.15
 
 # Copies config.
 COPY config/nginx /etc/nginx

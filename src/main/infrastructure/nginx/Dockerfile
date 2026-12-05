@@ -69,7 +69,9 @@ RUN wget --quiet https://github.com/owasp-modsecurity/ModSecurity-nginx/releases
 	-O /etc/modsecurity.d/unicode.mapping \
 	&& echo "${MODSEC_UNICODE_MAPPING_SHA256}  /etc/modsecurity.d/unicode.mapping" | sha256sum -c -
 
-# OWASP CRS rules (the minimal release tarball, signed by the CRS release key).
+# OWASP CRS rules: the minimal release tarball. CRS_SHA256 is that of the tarball whose
+# .asc signature verifies against the CRS release key
+# (36006F0E0BA167832158821138EEACA1AB8A6E72); take it the same way on a bump.
 # The exclusions file becomes a template that nginx_update_security_rules fills.
 ARG CRS_VERSION=4.31.0
 ARG CRS_SHA256=70e8c32ea5b57962a9081c74b738a498dcd299b1fc32099de6444b8ca5cdd8f5

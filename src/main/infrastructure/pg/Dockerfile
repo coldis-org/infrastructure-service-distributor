@@ -6,10 +6,14 @@ FROM alpine:3.24.3 AS build
 ARG PGBOUNCER_VERSION
 ARG PGBOUNCER_SHA256=00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9
 WORKDIR /sources
-RUN apk add --no-cache build-base c-ares-dev curl libevent-dev openldap-dev openssl-dev pkgconf \
+# Local patches, written against PGBOUNCER_VERSION. pool-stats.patch adds SHOW POOL_STATS:
+# the SHOW STATS_TOTALS counters per database/user pair.
+COPY patch /patch
+RUN apk add --no-cache build-base c-ares-dev curl libevent-dev openldap-dev openssl-dev patch pkgconf \
 	&& curl -fsSLo pgbouncer.tar.gz "https://www.pgbouncer.org/downloads/files/${PGBOUNCER_VERSION}/pgbouncer-${PGBOUNCER_VERSION}.tar.gz" \
 	&& echo "${PGBOUNCER_SHA256}  pgbouncer.tar.gz" | sha256sum -c - \
 	&& tar -xzf pgbouncer.tar.gz --strip-components 1 \
+	&& for PATCH in /patch/*.patch; do patch -p1 --forward < "${PATCH}" || exit 1; done \
 	&& ./configure --prefix=/usr --with-cares --with-ldap \
 	&& make -j"$(nproc)" pgbouncer
 

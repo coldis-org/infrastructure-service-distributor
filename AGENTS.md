@@ -77,8 +77,10 @@ Run it on any change to the `pg` image, and record the result the same way.
   so edit the `.default` and let the script regenerate.
 - **TLS early data (0-RTT) takes only GET, HEAD and OPTIONS.** Any other method in early data
   gets 425 Too Early: a map in `http.d/ssl.conf`, checked by `include.d/ssl.conf` and
-  `include.d/ssl-proxy-preserve.conf` (if/return is not valid at http level). A TLS virtual host
-  that includes neither keeps 0-RTT for every method.
+  `include.d/ssl-proxy-preserve.conf` (if/return is not valid at http level). The check covers
+  only where the file is included: `include.d/ssl.conf` at server level covers the whole virtual
+  host, `ssl-proxy-preserve.conf` in a location only that location. A TLS virtual host that
+  includes neither keeps 0-RTT for every method.
 - **pgbouncer runs several processes**: `pgbouncer.ini` is copied per process with
   `CURRENT_PROCESS` replaced in each copy.
 - **pgbouncer authentication is an HBA file `pgbouncer_init` writes, not a template.** It is

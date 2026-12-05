@@ -20,7 +20,7 @@ All under `src/main/infrastructure/`.
 | `nginx/` | nginx `NGINX_VERSION` (1.30.8) + ModSecurity, VTS, NDK, set-misc; the official base image also ships njs (`nginx-module-njs`, versioned with the `nginx:${NGINX_VERSION}` tag) in `/etc/nginx/modules`, not loaded: enable it with `load_module modules/ngx_http_js_module.so;` in `nginx.conf`; OWASP CRS `CRS_VERSION` (4.31.0) rules downloaded at build into `/etc/modsecurity.d/crs`; `config/nginx`, `config/modsecurity` (`crs-setup.conf` with the local settings, next to the upstream `crs-setup.conf.example` it is diffed against), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
 | `nginx-config/` | Adds `nginx_expose_conf` and an extra `vhost.d/config.conf` on top of `nginx` |
 | `layer4/` | haproxy: `config/*.cfg`, `script/haproxy_*.sh`, `cron/haproxy_jobs`, `rsyslog.conf` |
-| `pg/` | pgbouncer `PGBOUNCER_VERSION` (1.26.1, Alpine, `--with-ldap --with-cares`): `config/pgbouncer.ini`, `script/pgbouncer_*.sh` |
+| `pg/` | pgbouncer `PGBOUNCER_VERSION` (1.26.1, Alpine, `--with-ldap --with-cares`): `config/pgbouncer.ini`, `script/pgbouncer_*.sh`, `patch/*.patch` (applied to the source before the build; `pool-stats.patch` adds the admin command `SHOW POOL_STATS`, the `SHOW STATS_TOTALS` counters per database/user pair) |
 | `web/` | Apache httpd: `config/` (with `extra/crs`), `config/original/` (upstream reference copies), `script/apache_*.sh`, `cron/apache_jobs` |
 | `*/service.json` | Marathon-style app definitions |
 
@@ -82,7 +82,8 @@ Run it on any change to the `pg` image, and record the result the same way.
   host, `ssl-proxy-preserve.conf` in a location only that location. A TLS virtual host that
   includes neither keeps 0-RTT for every method.
 - **pgbouncer runs several processes**: `pgbouncer.ini` is copied per process with
-  `CURRENT_PROCESS` replaced in each copy.
+  `CURRENT_PROCESS` replaced in each copy. Each process keeps its own pools and statistics, so
+  `SHOW STATS` and `SHOW POOL_STATS` answer for the process an admin connection lands on.
 - **pgbouncer authentication is an HBA file `pgbouncer_init` writes, not a template.** It is
   built from `LDAP_URI`, `LDAP_PORT`, `LDAP_SCHEME`/`LDAP_TLS` (ldaps or StartTLS, off by default;
   the CA goes in `LDAPTLS_CACERT`), `LDAP_BASE_DN`, `LDAP_USER` (bind DN), `LDAP_PASSWORD`,

@@ -47,6 +47,17 @@ docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:r
 Run it on any change to `nginx_update_threat_blocklist` or the `threat-blocklist*` files, and record
 the result in the local check (`tests=<passed>/<run>`).
 
+The response leak test runs the same way (no network), against the image's ModSecurity
+configuration, CRS rules and `security-internet.conf` / `security-intranet.conf`:
+
+```bash
+docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
+  coldis/infrastructure-service-distributor-nginx:<tag> /test/response_leak_test.sh
+```
+
+Run it on any change to those include files, `config/modsecurity` or `CRS_VERSION`, and record the
+result the same way.
+
 The pgbouncer test runs on the host with docker: a throwaway OpenLDAP and PostgreSQL, the image
 under test and a psql client on a private network (needs network once, for slapd and postgres):
 
@@ -81,6 +92,10 @@ Run it on any change to the `pg` image, and record the result the same way.
   only where the file is included: `include.d/ssl.conf` at server level covers the whole virtual
   host, `ssl-proxy-preserve.conf` in a location only that location. A TLS virtual host that
   includes neither keeps 0-RTT for every method.
+- **`security-internet.conf` lets 4xx responses through without the CRS response-body leak
+  checks** (rule 50220 removes the rules tagged `attack-disclosure` when the status is 4xx); 5xx
+  and 2xx keep them, and `security-intranet.conf` scans every status. A virtual host undoes it
+  with `modsecurity_rules 'SecRuleRemoveById 50220';` after the include.
 - **pgbouncer runs several processes**: `pgbouncer.ini` is copied per process with
   `CURRENT_PROCESS` replaced in each copy. Each process keeps its own pools and statistics, so
   `SHOW STATS` and `SHOW POOL_STATS` answer for the process an admin connection lands on.

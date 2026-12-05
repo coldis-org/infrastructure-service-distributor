@@ -78,6 +78,7 @@ FAILED=0
 # A response refused in the body phase has its headers sent already: nginx drops the connection
 # without the body, so a refusal is a failed transfer or an empty body, whatever status curl saw.
 check() {
+	rm -f /tmp/body
 	STATUS=$(curl -s -o /tmp/body -w '%{http_code}' -H 'Host: test.example' "http://127.0.0.1:$2$3")
 	CURL_EXIT=$?
 	if [ "${CURL_EXIT}" -eq 0 ] && [ -s /tmp/body ]

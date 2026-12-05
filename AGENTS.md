@@ -17,7 +17,7 @@ All under `src/main/infrastructure/`.
 
 | Path | Holds |
 |------|-------|
-| `nginx/` | nginx `NGINX_VERSION` (1.30.8) + ModSecurity, VTS, NDK, set-misc; `config/nginx`, `config/modsecurity` (CRS), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
+| `nginx/` | nginx `NGINX_VERSION` (1.30.8) + ModSecurity, VTS, NDK, set-misc; OWASP CRS `CRS_VERSION` (4.31.0) rules downloaded at build into `/etc/modsecurity.d/crs`; `config/nginx`, `config/modsecurity` (`crs-setup.conf` with the local settings, next to the upstream `crs-setup.conf.example` it is diffed against), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
 | `nginx-config/` | Adds `nginx_expose_conf` and an extra `vhost.d/config.conf` on top of `nginx` |
 | `layer4/` | haproxy: `config/*.cfg`, `script/haproxy_*.sh`, `cron/haproxy_jobs`, `rsyslog.conf` |
 | `pg/` | pgbouncer `PGBOUNCER_VERSION` (1.26.1, Alpine, `--with-ldap --with-cares`): `config/pgbouncer.ini`, `script/pgbouncer_*.sh` |
@@ -111,10 +111,11 @@ missing). The review-gate summary and the local review both live in it.
 The gates are those of `src/agents/review/review.toml`, read from master, so a branch can't weaken
 its own review: `security`, `platform-image`, `platform-runtime`, `platform-config` and the
 `shellcheck` rule (severity `warning`, HIGH on failure). What each gate stops:
-`../supersim-infrastructure-code-reviewer/local-review/GATES.md`. The ModSecurity CRS `*.data`
-files and the `html/` pages are reviewed by no gate beyond `security`. The PR description must name
-every image, upstream version, default, port, schedule, rate limit, access rule and certificate or
-data path changed.
+`../supersim-infrastructure-code-reviewer/local-review/GATES.md`. The `html/` pages are reviewed
+by no gate beyond `security`. The CRS rules are not in the repository: they are a pinned,
+checksum-verified download (`CRS_VERSION`, `CRS_SHA256`), as the enforced `content-guard` rule
+flags their attack signatures as payloads. The PR description must name every image, upstream
+version, default, port, schedule, rate limit, access rule and certificate or data path changed.
 
 Before pushing, run the local review: follow
 `../supersim-infrastructure-code-reviewer/local-review/REVIEW.md`. It ends with

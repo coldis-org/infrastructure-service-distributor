@@ -3,7 +3,7 @@ ARG NGINX_VERSION=1.30.8
 ARG BUILD_PROC=16 
 
 # From Debian.
-FROM coldis/infrastructure-os:1.1.0 as debian
+FROM coldis/infrastructure-os:1.2.0-debian as debian
 
 # Build.
 FROM nginx:${NGINX_VERSION} as build
@@ -57,24 +57,47 @@ RUN wget --quiet https://github.com/vozlt/nginx-module-vts/archive/refs/tags/v${
 
 # Modsec module.
 ARG MODSEC_NGINX_VERSION=1.0.4
-RUN wget --quiet https://github.com/SpiderLabs/ModSecurity-nginx/releases/download/v${MODSEC_NGINX_VERSION}/modsecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz \
-	&& tar -xvzf modsecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz \
-	&& rm modsecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz \
+ARG MODSEC_NGINX_SHA256=6bdc7570911be884c1e43aaf85046137f9fde0cfa0dd4a55b853c81c45a13313
+ARG MODSEC_UNICODE_MAPPING_SHA256=5e4500ef82e45c49d8edd9513648939710d6c8cc2d5997513b32866dc5d9be23
+RUN wget --quiet https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v${MODSEC_NGINX_VERSION}/ModSecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz \
+	&& echo "${MODSEC_NGINX_SHA256}  ModSecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz" | sha256sum -c - \
+	&& tar -xvzf ModSecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz \
+	&& rm ModSecurity-nginx-v${MODSEC_NGINX_VERSION}.tar.gz \
 	&& mv *ModSecurity-nginx* modsecurity-nginx \
 	&& mkdir /etc/modsecurity.d \
-	&& wget --quiet https://raw.githubusercontent.com/SpiderLabs/ModSecurity/v3/master/unicode.mapping \
-	-O /etc/modsecurity.d/unicode.mapping
+	&& wget --quiet https://raw.githubusercontent.com/owasp-modsecurity/ModSecurity/v${MODSEC_VERSION}/unicode.mapping \
+	-O /etc/modsecurity.d/unicode.mapping \
+	&& echo "${MODSEC_UNICODE_MAPPING_SHA256}  /etc/modsecurity.d/unicode.mapping" | sha256sum -c -
+
+# OWASP CRS rules (the minimal release tarball, signed by the CRS release key).
+# The exclusions file becomes a template that nginx_update_security_rules fills.
+ARG CRS_VERSION=4.31.0
+ARG CRS_SHA256=70e8c32ea5b57962a9081c74b738a498dcd299b1fc32099de6444b8ca5cdd8f5
+RUN wget --quiet https://github.com/coreruleset/coreruleset/releases/download/v${CRS_VERSION}/coreruleset-${CRS_VERSION}-minimal.tar.gz \
+	&& echo "${CRS_SHA256}  coreruleset-${CRS_VERSION}-minimal.tar.gz" | sha256sum -c - \
+	&& tar -xzf coreruleset-${CRS_VERSION}-minimal.tar.gz \
+	&& rm coreruleset-${CRS_VERSION}-minimal.tar.gz \
+	&& mv coreruleset-${CRS_VERSION}/rules /etc/modsecurity.d/crs \
+	&& rm -rf coreruleset-${CRS_VERSION} \
+	&& mv /etc/modsecurity.d/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example \
+		/etc/modsecurity.d/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.default \
+	&& printf '\n\n\n# Automated exclusions. Any rules after this line will be replaced.\n\n' \
+		>> /etc/modsecurity.d/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.default
 
 # Devel kit module.
 ARG NDK_VERSION=v0.3.4
-RUN wget --quiet https://github.com/simpl/ngx_devel_kit/archive/refs/tags/${NDK_VERSION}.tar.gz \
+ARG NDK_SHA256=14a28063294f645d457b1eb10e3c23bbba44398f1c5f021421b58b6f8ab31662
+RUN wget --quiet https://github.com/vision5/ngx_devel_kit/archive/refs/tags/${NDK_VERSION}.tar.gz \
+    && echo "${NDK_SHA256}  ${NDK_VERSION}.tar.gz" | sha256sum -c - \
     && tar -xvzf ${NDK_VERSION}.tar.gz \
     && rm ${NDK_VERSION}.tar.gz \
     && mv *ngx_devel_kit* devel-kit
 	
 # Set-misc module.
-ARG SET_MISC_VERSION=0.33
+ARG SET_MISC_VERSION=0.34
+ARG SET_MISC_SHA256=f083e6a68520a9dfa09f0afbeb88ab7539f479cc5af91d8607ae2ab1874f9898
 RUN wget --quiet https://github.com/openresty/set-misc-nginx-module/archive/refs/tags/v${SET_MISC_VERSION}.tar.gz \
+    && echo "${SET_MISC_SHA256}  v${SET_MISC_VERSION}.tar.gz" | sha256sum -c - \
     && tar -xvzf v${SET_MISC_VERSION}.tar.gz \
     && rm v${SET_MISC_VERSION}.tar.gz \
     && mv *set-misc* set-misc
@@ -122,6 +145,7 @@ COPY --from=build /usr/lib/ /usr/lib/
 COPY --from=build /usr/local/ /usr/local/
 COPY --from=build /etc/nginx/modules/ /etc/nginx/modules/
 COPY --from=build /etc/modsecurity.d/unicode.mapping /etc/modsecurity.d/unicode.mapping
+COPY --from=build /etc/modsecurity.d/crs/ /etc/modsecurity.d/crs/
 
 # Sets locale and UTF-8 charset.
 ENV TZ=America/Sao_Paulo \

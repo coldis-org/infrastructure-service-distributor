@@ -12,7 +12,7 @@
 #   src/test/infrastructure/pg/pgbouncer_test.sh distributor-pg-test
 #
 # EXPECT_VERSION=1.26.1 also checks the version the admin console reports; EXPECT_HBA=false
-# runs it against a PAM image, skipping the HBA-only checks. Passwords are
+# runs it against a PAM image, skipping the HBA-only checks and SHOW POOL_STATS. Passwords are
 # generated per run. Needs network access once, to install slapd and pull postgres.
 # Exits non-zero when any test fails.
 
@@ -195,15 +195,20 @@ OUT=$(q "$B" alice "$ALICE_PW" require appdb "select current_user")
 check "and logins still work after it" "$OUT" [ "$OUT" = alice ]
 # SHOW POOL_STATS (patch/pool-stats.patch): a row per database/user pair, whose bytes_sent
 # (7th column) is what that user received; the pool outlives the client connection.
-q "$B" alice "$ALICE_PW" require appdb "select repeat('x', 300000)" >/dev/null
-OUT=$(q "$B" database.monitor "$MON_PW" require pgbouncer "show pool_stats")
-pool_sent() { printf '%s\n' "$OUT" | awk -F'|' -v u="$1" '$1 == "appdb" && $2 == u { print $7 }'; }
-SENT=$(pool_sent alice)
-check "SHOW POOL_STATS keeps alice's row on appdb after she disconnects" "$OUT" [ -n "$SENT" ]
-check "and counts the 300 kB she received" "bytes_sent=${SENT:-none}" [ "${SENT:-0}" -gt 300000 ]
-SENT=$(pool_sent carol)
-apart() { [ -n "$SENT" ] && [ "$SENT" -lt 300000 ]; }
-check "and counts carol apart" "bytes_sent=${SENT:-none}" apart
+if [ "$EXPECT_HBA" = true ]; then
+	REPLY=$(q "$B" alice "$ALICE_PW" require appdb "select repeat('x', 300000)" | wc -c)
+	q "$B" carol "$CAROL_PW" require appdb "select 1" >/dev/null
+	OUT=$(q "$B" database.monitor "$MON_PW" require pgbouncer "show pool_stats")
+	pool_sent() { printf '%s\n' "$OUT" | awk -F'|' -v u="$1" '$1 == "appdb" && $2 == u { print $7 }'; }
+	SENT=$(pool_sent alice)
+	check "SHOW POOL_STATS keeps alice's row on appdb after she disconnects" "$OUT" [ -n "$SENT" ]
+	check "and counts the 300 kB she received" "bytes_sent=${SENT:-none} reply=${REPLY} bytes" [ "${SENT:-0}" -gt 300000 ]
+	SENT=$(pool_sent carol)
+	apart() { [ -n "$SENT" ] && [ "$SENT" -lt 300000 ]; }
+	check "and counts carol apart" "bytes_sent=${SENT:-none}" apart
+else
+	skip "SHOW POOL_STATS (EXPECT_HBA=false: the PAM image carries no local patches)"
+fi
 # The HBA checks only apply to an image that authenticates through the HBA file.
 HBA=false
 docker exec "$B" sh -c 'grep -Eq "^auth_type[[:space:]]*=[[:space:]]*hba" /etc/pgbouncer/pgbouncer0.ini' && HBA=true

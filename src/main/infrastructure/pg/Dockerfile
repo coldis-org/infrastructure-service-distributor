@@ -13,7 +13,7 @@ RUN apk add --no-cache build-base c-ares-dev curl libevent-dev openldap-dev open
 	&& curl -fsSLo pgbouncer.tar.gz "https://www.pgbouncer.org/downloads/files/${PGBOUNCER_VERSION}/pgbouncer-${PGBOUNCER_VERSION}.tar.gz" \
 	&& echo "${PGBOUNCER_SHA256}  pgbouncer.tar.gz" | sha256sum -c - \
 	&& tar -xzf pgbouncer.tar.gz --strip-components 1 \
-	&& for PATCH in /patch/*.patch; do patch -p1 --forward < "${PATCH}" || exit 1; done \
+	&& for PATCH in /patch/*.patch; do patch -p1 --forward --fuzz=0 < "${PATCH}" || exit 1; done \
 	&& ./configure --prefix=/usr --with-cares --with-ldap \
 	&& make -j"$(nproc)" pgbouncer
 

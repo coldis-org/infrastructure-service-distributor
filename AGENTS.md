@@ -17,7 +17,7 @@ All under `src/main/infrastructure/`.
 
 | Path | Holds |
 |------|-------|
-| `nginx/` | nginx `NGINX_VERSION` (1.30.8) + ModSecurity, VTS, NDK, set-misc; OWASP CRS `CRS_VERSION` (4.31.0) rules downloaded at build into `/etc/modsecurity.d/crs`; `config/nginx`, `config/modsecurity` (`crs-setup.conf` with the local settings, next to the upstream `crs-setup.conf.example` it is diffed against), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
+| `nginx/` | nginx `NGINX_VERSION` (1.30.8) + ModSecurity, VTS, NDK, set-misc; the official base image also ships njs (`nginx-module-njs`, versioned with the `nginx:${NGINX_VERSION}` tag) in `/etc/nginx/modules`, not loaded: enable it with `load_module modules/ngx_http_js_module.so;` in `nginx.conf`; OWASP CRS `CRS_VERSION` (4.31.0) rules downloaded at build into `/etc/modsecurity.d/crs`; `config/nginx`, `config/modsecurity` (`crs-setup.conf` with the local settings, next to the upstream `crs-setup.conf.example` it is diffed against), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
 | `nginx-config/` | Adds `nginx_expose_conf` and an extra `vhost.d/config.conf` on top of `nginx` |
 | `layer4/` | haproxy: `config/*.cfg`, `script/haproxy_*.sh`, `cron/haproxy_jobs`, `rsyslog.conf` |
 | `pg/` | pgbouncer `PGBOUNCER_VERSION` (1.26.1, Alpine, `--with-ldap --with-cares`): `config/pgbouncer.ini`, `script/pgbouncer_*.sh` |
@@ -75,6 +75,12 @@ Run it on any change to the `pg` image, and record the result the same way.
   `nginx_update_security_rules` copy them (`networks.conf.default`, `reqlimit*.conf.default`,
   `access-anynet.conf.default`, the CRS exclusions) into the `.conf` that `nginx.conf` includes,
   so edit the `.default` and let the script regenerate.
+- **TLS early data (0-RTT) takes only GET, HEAD and OPTIONS.** Any other method in early data
+  gets 425 Too Early: a map in `http.d/ssl.conf`, checked by `include.d/ssl.conf` and
+  `include.d/ssl-proxy-preserve.conf` (if/return is not valid at http level). The check covers
+  only where the file is included: `include.d/ssl.conf` at server level covers the whole virtual
+  host, `ssl-proxy-preserve.conf` in a location only that location. A TLS virtual host that
+  includes neither keeps 0-RTT for every method.
 - **pgbouncer runs several processes**: `pgbouncer.ini` is copied per process with
   `CURRENT_PROCESS` replaced in each copy.
 - **pgbouncer authentication is an HBA file `pgbouncer_init` writes, not a template.** It is

@@ -112,7 +112,6 @@ RUN wget --quiet https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz \
 	&& rm nginx-${NGINX_VERSION}.tar.gz \
 	&& cd ./nginx-${NGINX_VERSION} \
 	&& ./configure \
-		--with-debug \
 		--with-compat \
 		--with-http_v2_module \
 		--add-dynamic-module=../modsecurity-nginx \

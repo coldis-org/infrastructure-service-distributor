@@ -42,7 +42,7 @@ upstream hashed_test_html_backup {
 	server 127.0.0.1:18083 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18088 backup;
 }
-log_format hashed_test_backend '$uri';
+log_format hashed_test_backend '$request_uri';
 server { listen 127.0.0.1:18081; access_log /tmp/backend-18081.log hashed_test_backend;
 	location / { return 404; } }
 server { listen 127.0.0.1:18082; access_log /tmp/backend-18082.log hashed_test_backend;
@@ -87,11 +87,11 @@ fail() {
 }
 # fetch <port> <path> [curl options]: status in STATUS, headers in /tmp/headers, body in /tmp/body.
 fetch() {
-	PORT=$1
-	URI=$2
+	local FETCH_PORT=$1
+	local FETCH_PATH=$2
 	shift 2
 	rm -f /tmp/headers /tmp/body
-	STATUS=$(curl -s -D /tmp/headers -o /tmp/body -w '%{http_code}' "$@" "http://127.0.0.1:${PORT}${URI}")
+	STATUS=$(curl -s -D /tmp/headers -o /tmp/body -w '%{http_code}' "$@" "http://127.0.0.1:${FETCH_PORT}${FETCH_PATH}")
 }
 header() {
 	grep -i "^$1:" /tmp/headers | tr -d '\r' | cut -d ' ' -f 2-
@@ -132,6 +132,9 @@ expect "second request: cache HIT (stored from the first request)" "$(header X-C
 expect "second request: the application is not asked again" "$(requests 18083 "${URI}")" 1
 fetch 8080 "${URI}?variant=1"
 expect "query string variant: same entry (HIT)" "$(header X-Cache-Status)" HIT
+URI=/js/query.${HASH}.js
+fetch 8080 "${URI}?variant=2"
+expect "query string: not sent to the application" "$(requests 18083 "${URI}")" 1
 sleep 1
 HASHED_FILES=$(find /var/cache/nginx-hashed -type f | wc -l)
 STATIC_FILES=$(find /var/cache/nginx -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' | wc -l)

@@ -13,7 +13,7 @@
 # group (two answer 404 for everything, as instances of the other version during a deploy; one
 # has the files), a backup answering 503, the same three primaries in a group without backup (with
 # max_fails=1, so a 404 counted as a failure would take them out), and in one whose backup answers an
-# HTML fallback page with 200 for any path. Each group has a zone, so failure counts are shared by every
+# fallback page with 200 for any path (HTML, plain text or no Content-Type). Each group has a zone, so failure counts are shared by every
 # worker, as in the deployed upstreams.
 # Needs no network. Exits non-zero when any test fails.
 
@@ -57,6 +57,8 @@ server { listen 127.0.0.1:18089; access_log /tmp/backend-18089.log hashed_test_b
 server { listen 127.0.0.1:18088; access_log /tmp/backend-18088.log hashed_test_backend;
 	types { }
 	default_type text/html;
+	location ~ \.plain\. { default_type text/plain; return 200 "fallback text"; }
+	location ~ \.notype\. { rewrite ^ /fallback-body break; proxy_pass http://127.0.0.1:18083; proxy_hide_header Content-Type; }
 	location / { return 200 "<html>fallback page</html>"; } }
 server { listen 8080;
 	set $hashed_static_upstream hashed_test;
@@ -151,7 +153,7 @@ expect "missing everywhere, with backup: the backup's 503" "${STATUS}" 503
 expect "missing everywhere, with backup: no-store" "$(header Cache-Control)" no-store
 expect "missing everywhere: each primary asked once" \
 	"$(requests 18081 "${URI}") $(requests 18082 "${URI}") $(requests 18083 "${URI}")" "1 1 1"
-expect "missing everywhere: the backup asked once, last" "$(requests 18089 "${URI}")" 1
+expect "missing everywhere: the backup asked once" "$(requests 18089 "${URI}")" 1
 fetch 8080 "${URI}"
 expect "missing everywhere, with backup: not stored (second request MISS)" "$(header X-Cache-Status)" MISS
 
@@ -176,6 +178,24 @@ expect "HTML fallback from a backup: passed on" "${STATUS}" 200
 expect "HTML fallback from a backup: no-store" "$(header Cache-Control)" no-store
 fetch 8082 "${URI}"
 expect "HTML fallback from a backup: not stored (second request MISS)" "$(header X-Cache-Status)" MISS
+
+# Other types a fallback may answer with: passed on, never stored.
+for KIND in plain notype
+do
+	URI=/js/missing.${KIND}.0f1e2d3c4b5a6978.js
+	fetch 8082 "${URI}"
+	expect "${KIND} fallback from a backup: passed on" "${STATUS}" 200
+	expect "${KIND} fallback from a backup: no-store" "$(header Cache-Control)" no-store
+	fetch 8082 "${URI}"
+	expect "${KIND} fallback from a backup: not stored (second request MISS)" "$(header X-Cache-Status)" MISS
+done
+
+# A font (font/woff2 from the image's mime types) is one of the stored types.
+URI=/font/archivo.${HASH}.woff2
+fetch 8080 "${URI}"
+fetch 8080 "${URI}"
+expect "font: stored (second request HIT)" "$(header X-Cache-Status)" HIT
+expect "font: immutable for a year" "$(header Cache-Control)" "public, max-age=31536000, immutable"
 
 echo "${PASSED} passed, ${FAILED} failed"
 [ "${FAILED}" -eq 0 ]

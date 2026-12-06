@@ -58,6 +58,19 @@ docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:r
 Run it on any change to those include files, `config/modsecurity` or `CRS_VERSION`, and record the
 result the same way.
 
+The hashed static test runs after the image's own boot (keep the entrypoint; no network), with a test
+virtual host on `include.d/hashed-static-location.conf` and local backends: the 404 retry across the
+group and onto the backup, the `HASHED` zone, and that no cookie, credential, answer of another type, 4xx or 5xx is stored or
+forwarded:
+
+```bash
+docker run --rm -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
+  coldis/infrastructure-service-distributor-nginx:<tag> /test/hashed_static_test.sh
+```
+
+Run it on any change to `include.d/hashed-static*.conf`, `http.d/hashed-static.conf`,
+`http.d/cache.conf` or the `HASHED_STATIC_*` defaults, and record the result the same way.
+
 The pgbouncer test runs on the host with docker: a throwaway OpenLDAP and PostgreSQL, the image
 under test and a psql client on a private network (needs network once, for slapd and postgres):
 

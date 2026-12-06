@@ -205,13 +205,13 @@ RUN chmod -R 755 /opt/nginx-script \
 
 # Copies configuration.
 RUN rm -f /etc/nginx/conf.d/* \
-	&& mkdir -p /etc/nginx/vhost.d /etc/nginx/stream.d /var/cache/nginx/ /etc/nginx/upstream.d
+	&& mkdir -p /etc/nginx/vhost.d /etc/nginx/stream.d /var/cache/nginx/ /var/cache/nginx-hashed/ /etc/nginx/upstream.d
 COPY config/modsecurity /etc/modsecurity.d
 COPY config/nginx /etc/nginx
 COPY html /usr/share/nginx/html
 
 # Changes default permissions.
-RUN chown -R nginx.nginx /var/cache/nginx/ /usr/share/nginx/ /etc/nginx/ /etc/modsecurity.d/
+RUN chown -R nginx.nginx /var/cache/nginx/ /var/cache/nginx-hashed/ /usr/share/nginx/ /etc/nginx/ /etc/modsecurity.d/
 
 # Environment variables.
 ENV	CERTBOT_PORT=80\
@@ -233,6 +233,12 @@ ENV	CERTBOT_PORT=80\
 	PROXY_NEXT_UPSTREAM="error timeout"\
 	PROXY_NEXT_UPSTREAM_TRIES=0\
 	PROXY_NEXT_UPSTREAM_TIMEOUT=0\
+	HASHED_STATIC_NEXT_UPSTREAM_TRIES=0\
+	HASHED_STATIC_NEXT_UPSTREAM_TIMEOUT=30s\
+	STATIC_CACHE_MAX_SIZE=17g\
+	HASHED_STATIC_CACHE_KEYS_SIZE=32m\
+	HASHED_STATIC_CACHE_MAX_SIZE=4g\
+	HASHED_STATIC_CACHE_INACTIVE=30d\
 	WORKER_SHUTDOWN_TIMEOUT=10m\
 	SERVER_NAME=localhost\
 	PROCESSES=\

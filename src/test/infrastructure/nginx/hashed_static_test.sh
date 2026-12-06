@@ -124,6 +124,8 @@ expect "no Cookie and no Authorization reach the application" "$(cat /tmp/body)"
 fetch 8080 "${URI}"
 expect "second request: cache HIT (stored from the first request)" "$(header X-Cache-Status)" HIT
 expect "second request: the application is not asked again" "$(requests 18083 "${URI}")" 1
+fetch 8080 "${URI}?variant=1"
+expect "query string variant: same entry (HIT)" "$(header X-Cache-Status)" HIT
 sleep 1
 HASHED_FILES=$(find /var/cache/nginx-hashed -type f | wc -l)
 STATIC_FILES=$(find /var/cache/nginx -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' | wc -l)

@@ -11,7 +11,9 @@
 #
 # A test virtual host is added next to the image's configuration: three backends in one upstream
 # group (two answer 404 for everything, as instances of the other version during a deploy; one
-# has the files), a backup answering 503, and the same three primaries in a group without backup.
+# has the files), a backup answering 503, the same three primaries in a group without backup (with
+# max_fails=1, so a 404 counted as a failure would take them out), and in one whose backup answers an
+# HTML fallback page with 200 for any path.
 # Needs no network. Exits non-zero when any test fails.
 
 set -u
@@ -26,9 +28,15 @@ upstream hashed_test {
 	server 127.0.0.1:18089 backup;
 }
 upstream hashed_test_no_backup {
+	server 127.0.0.1:18081 max_fails=1 fail_timeout=30s;
+	server 127.0.0.1:18082 max_fails=1 fail_timeout=30s;
+	server 127.0.0.1:18083 max_fails=1 fail_timeout=30s;
+}
+upstream hashed_test_html_backup {
 	server 127.0.0.1:18081 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18082 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18083 max_fails=3 fail_timeout=5s;
+	server 127.0.0.1:18088 backup;
 }
 log_format hashed_test_backend '$uri';
 server { listen 127.0.0.1:18081; access_log /tmp/backend-18081.log hashed_test_backend;
@@ -38,15 +46,22 @@ server { listen 127.0.0.1:18082; access_log /tmp/backend-18082.log hashed_test_b
 server { listen 127.0.0.1:18083; access_log /tmp/backend-18083.log hashed_test_backend;
 	default_type application/javascript;
 	location ~ /missing\. { return 404; }
-	location ~ /cookie\. { add_header Set-Cookie "session=secret; Path=/"; return 200 "cookie file"; }
+	location ~ /cookie\. { add_header Set-Cookie "session=FAKE_SESSION; Path=/"; return 200 "cookie file"; }
 	location / { return 200 "file=$uri cookie=[$http_cookie] authorization=[$http_authorization]"; } }
 server { listen 127.0.0.1:18089; access_log /tmp/backend-18089.log hashed_test_backend;
 	location / { return 503; } }
+server { listen 127.0.0.1:18088; access_log /tmp/backend-18088.log hashed_test_backend;
+	types { }
+	default_type text/html;
+	location / { return 200 "<html>fallback page</html>"; } }
 server { listen 8080;
 	set $hashed_static_upstream hashed_test;
 	include conf.d/include.d/hashed-static-location.conf; }
 server { listen 8081;
 	set $hashed_static_upstream hashed_test_no_backup;
+	include conf.d/include.d/hashed-static-location.conf; }
+server { listen 8082;
+	set $hashed_static_upstream hashed_test_html_backup;
 	include conf.d/include.d/hashed-static-location.conf; }
 EOF
 nginx -t -q || { echo "test configuration does not load"; exit 2; }
@@ -100,7 +115,7 @@ expect "retry: a file on one server of three is found every time" "${FOUND}" 9
 
 # Stored in HASHED from the first request, with a year of public immutable caching downstream.
 URI=/js/main.${HASH}.js
-fetch 8080 "${URI}" -H 'Cookie: session=secret' -H 'Authorization: Bearer secret'
+fetch 8080 "${URI}" -H 'Cookie: session=FAKE_SESSION' -H 'Authorization: Bearer FAKE_TOKEN'
 expect "first request: 200" "${STATUS}" 200
 expect "first request: cache MISS" "$(header X-Cache-Status)" MISS
 expect "first request: immutable for a year" "$(header Cache-Control)" "public, max-age=31536000, immutable"
@@ -142,11 +157,19 @@ expect "missing everywhere, no backup: no-store" "$(header Cache-Control)" no-st
 fetch 8081 "${URI}"
 expect "missing everywhere, no backup: not stored (second request MISS)" "$(header X-Cache-Status)" MISS
 
-# The 404s never count toward max_fails (3 in 5 s above): 18083, which answered four of them just now, still
-# serves.
+# The 404s never count toward max_fails (1 in 30 s in this group): each primary answered two of them just
+# now, and still serves.
 URI=/js/after.${HASH}.js
 fetch 8081 "${URI}"
 expect "after many 404s: still found" "${STATUS}" 200
+
+# A backup answering an HTML page with 200 for any path: passed on, but never stored nor kept downstream.
+URI=/js/missing.0f1e2d3c4b5a6978.js
+fetch 8082 "${URI}"
+expect "HTML fallback from a backup: passed on" "${STATUS}" 200
+expect "HTML fallback from a backup: no-store" "$(header Cache-Control)" no-store
+fetch 8082 "${URI}"
+expect "HTML fallback from a backup: not stored (second request MISS)" "$(header X-Cache-Status)" MISS
 
 echo "${PASSED} passed, ${FAILED} failed"
 [ "${FAILED}" -eq 0 ]

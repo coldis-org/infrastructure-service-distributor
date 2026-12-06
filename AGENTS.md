@@ -60,7 +60,7 @@ result the same way.
 
 The hashed static test runs after the image's own boot (keep the entrypoint; no network), with a test
 virtual host on `include.d/hashed-static-location.conf` and local backends: the 404 retry across the
-group and onto the backup, the `HASHED` zone, and that no cookie, credential, 4xx or 5xx is stored or
+group and onto the backup, the `HASHED` zone, and that no cookie, credential, HTML answer, 4xx or 5xx is stored or
 forwarded:
 
 ```bash

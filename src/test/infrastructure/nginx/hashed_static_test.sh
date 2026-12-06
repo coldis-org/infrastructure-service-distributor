@@ -13,7 +13,8 @@
 # group (two answer 404 for everything, as instances of the other version during a deploy; one
 # has the files), a backup answering 503, the same three primaries in a group without backup (with
 # max_fails=1, so a 404 counted as a failure would take them out), and in one whose backup answers an
-# HTML fallback page with 200 for any path.
+# HTML fallback page with 200 for any path. Each group has a zone, so failure counts are shared by every
+# worker, as in the deployed upstreams.
 # Needs no network. Exits non-zero when any test fails.
 
 set -u
@@ -22,17 +23,20 @@ command -v curl >/dev/null || { echo "curl is not installed in this image"; exit
 HASH=0123456789abcdef
 cat > /etc/nginx/vhost.d/hashed-static-test.conf <<'EOF'
 upstream hashed_test {
+	zone hashed_test 64k;
 	server 127.0.0.1:18081 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18082 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18083 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18089 backup;
 }
 upstream hashed_test_no_backup {
+	zone hashed_test_no_backup 64k;
 	server 127.0.0.1:18081 max_fails=1 fail_timeout=30s;
 	server 127.0.0.1:18082 max_fails=1 fail_timeout=30s;
 	server 127.0.0.1:18083 max_fails=1 fail_timeout=30s;
 }
 upstream hashed_test_html_backup {
+	zone hashed_test_html_backup 64k;
 	server 127.0.0.1:18081 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18082 max_fails=3 fail_timeout=5s;
 	server 127.0.0.1:18083 max_fails=3 fail_timeout=5s;

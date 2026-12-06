@@ -5,9 +5,6 @@
 
 # Default parameters.
 DEBUG=${DEBUG:=false}
-DEBUG_OPT=
-SKIP_RELOAD=false
-SKIP_RELOAD_PARAM=""
 CONF_FILE_PATH=/etc/nginx/conf.d
 GENERAL_CONF_FILE_PATH=${CONF_FILE_PATH}/general.d
 HTTP_CONF_FILE_PATH=${CONF_FILE_PATH}/http.d
@@ -20,7 +17,6 @@ while :; do
 		# Debug argument.
 		--debug)
 			DEBUG=true
-			DEBUG_OPT="--debug"
 			;;
 			
 		# Other option.
@@ -155,7 +151,7 @@ do
 	    echo "
 	# Address for ${NET} variable.
 	map \$network \$remote_addr_${NET} {
-		"${NET}"				\$binary_remote_addr;
+		${NET}				\$binary_remote_addr;
 	    default			\"\";
 	}
 	" >> ${NEW_NETWORKS_CONF_FILE}

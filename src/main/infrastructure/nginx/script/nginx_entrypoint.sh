@@ -2,7 +2,6 @@
 
 # Starts syslog.
 rsyslogd &
-RSYSLOG_PID=$!
 
 # Saves the boot environment for the cron jobs: quoted (values with spaces survive being
 # sourced) and readable by root only (cron runs the jobs as root; it holds tokens).
@@ -36,6 +35,3 @@ service cron start
 
 # Runs original command.
 exec "$@"
-
-# Stops syslog.
-kill -s SIGTERM $RSYSLOG_PID

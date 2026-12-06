@@ -12,13 +12,12 @@
 #
 # Exits non-zero when any test fails.
 
-# Variables used only inside the strings check evaluates look unused to shellcheck.
-# shellcheck disable=SC2034
 set -u
 command -v nginx_update_nets >/dev/null || { echo "nginx_update_nets is not installed in this image"; exit 2; }
 
 pass=0; fail=0
-check() { if eval "$2"; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; fi; }
+# Records the exit status of the condition run just before it: <condition>; record "<description>"
+record() { CONDITION_STATUS=$?; if [ "${CONDITION_STATUS}" = 0 ]; then pass=$((pass+1)); echo "PASS: ${1}"; else fail=$((fail+1)); echo "FAIL: ${1}"; fi; }
 
 # A dig stand-in, ahead of /usr/bin in PATH: answers siteN.<subdomain>.<host> with 10.9.0.N after
 # DIG_DELAY seconds, and records whether cron was running at the time.
@@ -50,9 +49,9 @@ nginx_update_nets >/tmp/out_single 2>&1
 cp "${NETWORKS_CONF_FILE}" /tmp/networks.expected
 cp "${REQLIMITZONE_CONF_FILE}" /tmp/reqlimitzone.expected
 cp "${NET_CONF_FILE}" /tmp/access-intranet.expected
-check "a run adds every resolved host to networks.conf" '[ "$(grep -c "\"intranet\";" /tmp/networks.expected)" = 200 ]'
-check "a run allows every resolved host in access-intranet.conf" '[ "$(grep -c "^allow 10\.9\.0\." /tmp/access-intranet.expected)" = 200 ]'
-check "a run leaves no sed backup, work directory or temporary copy" '[ -z "$(leftovers)" ]'
+[ "$(grep -c "\"intranet\";" /tmp/networks.expected)" = 200 ]; record "a run adds every resolved host to networks.conf"
+[ "$(grep -c "^allow 10\.9\.0\." /tmp/access-intranet.expected)" = 200 ]; record "a run allows every resolved host in access-intranet.conf"
+[ -z "$(leftovers)" ]; record "a run leaves no sed backup, work directory or temporary copy"
 
 # A changed file is replaced by a rename (a new inode), not rewritten in place, and keeps the
 # owner and mode it had.
@@ -61,8 +60,8 @@ chmod 664 "${NETWORKS_CONF_FILE}"
 INODE_BEFORE=$(stat -c %i "${NETWORKS_CONF_FILE}")
 echo "# stale" >> "${NETWORKS_CONF_FILE}"
 nginx_update_nets >/tmp/out_replace 2>&1
-check "a changed file is replaced by a rename" '[ "$(stat -c %i "${NETWORKS_CONF_FILE}")" != "${INODE_BEFORE}" ] && cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected'
-check "a replaced file keeps its owner and mode" '[ "$(stat -c "%U:%G %a" "${NETWORKS_CONF_FILE}")" = "nginx:nginx 664" ]'
+[ "$(stat -c %i "${NETWORKS_CONF_FILE}")" != "${INODE_BEFORE}" ] && cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected; record "a changed file is replaced by a rename"
+[ "$(stat -c "%U:%G %a" "${NETWORKS_CONF_FILE}")" = "nginx:nginx 664" ]; record "a replaced file keeps its owner and mode"
 
 # Two overlapping runs (as the entrypoint's and cron's used to) each work on their own files.
 DIG_DELAY=0.02 nginx_update_nets >/tmp/out_first 2>&1 &
@@ -72,11 +71,11 @@ echo "# stale" >> "${NETWORKS_CONF_FILE}"
 DIG_DELAY=0.02 nginx_update_nets >/tmp/out_second 2>&1 &
 SECOND_PID=$!
 wait "${FIRST_PID}" "${SECOND_PID}"
-check "overlapping runs write complete networks.conf" 'cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected'
-check "overlapping runs write complete reqlimitzone.conf" 'cmp -s "${REQLIMITZONE_CONF_FILE}" /tmp/reqlimitzone.expected'
-check "overlapping runs write complete access-intranet.conf" 'cmp -s "${NET_CONF_FILE}" /tmp/access-intranet.expected'
-check "overlapping runs report no file errors" '! grep -qi "no such file\|cannot" /tmp/out_first /tmp/out_second'
-check "overlapping runs leave no sed backup, work directory or temporary copy" '[ -z "$(leftovers)" ]'
+cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected; record "overlapping runs write complete networks.conf"
+cmp -s "${REQLIMITZONE_CONF_FILE}" /tmp/reqlimitzone.expected; record "overlapping runs write complete reqlimitzone.conf"
+cmp -s "${NET_CONF_FILE}" /tmp/access-intranet.expected; record "overlapping runs write complete access-intranet.conf"
+! grep -qi "no such file\|cannot" /tmp/out_first /tmp/out_second; record "overlapping runs report no file errors"
+[ -z "$(leftovers)" ]; record "overlapping runs leave no sed backup, work directory or temporary copy"
 
 # The boot sequence, with values cron jobs used to lose, and a stale world-readable docker_env
 # from an earlier start of the same container.
@@ -88,17 +87,17 @@ export QUOTED_VALUE="it's \"quoted\" \$HOME \`id\`"
 export MULTILINE_VALUE="first line
 second line"
 DIG_DELAY=0 nginx_entrypoint sh -c 'cp /etc/docker_env /tmp/docker_env.copy; stat -c "%U %a" /etc/docker_env > /tmp/docker_env.stat' >/tmp/out_entrypoint 2>&1
-check "cron is not running during the entrypoint's initial update" '[ ! -s "${CRON_SEEN_FILE}" ] && grep -q "No changes detected in network files\|Changes detected in network files" /tmp/out_entrypoint'
-check "cron is running once the entrypoint is done" '[ -f /var/run/crond.pid ] && kill -0 "$(cat /var/run/crond.pid)" 2>/dev/null'
-check "docker_env is owned by root, mode 600, even over a stale world-readable one" '[ "$(cat /tmp/docker_env.stat)" = "root 600" ]'
-check "docker_env keeps nothing of the stale file" '! grep -q "STALE" /tmp/docker_env.copy'
+[ ! -s "${CRON_SEEN_FILE}" ] && grep -q "No changes detected in network files\|Changes detected in network files" /tmp/out_entrypoint; record "cron is not running during the entrypoint's initial update"
+[ -f /var/run/crond.pid ] && kill -0 "$(cat /var/run/crond.pid)" 2>/dev/null; record "cron is running once the entrypoint is done"
+[ "$(cat /tmp/docker_env.stat)" = "root 600" ]; record "docker_env is owned by root, mode 600, even over a stale world-readable one"
+! grep -q "STALE" /tmp/docker_env.copy; record "docker_env keeps nothing of the stale file"
 
 # What a cron job sees: the line of nginx_jobs, in a clean environment, under /bin/sh.
 env -i /bin/sh -c 'set -a; . /etc/docker_env; set +a; printf "%s|%s|%s|%s" "${PROXY_NEXT_UPSTREAM}" "${QUOTED_VALUE}" "${MULTILINE_VALUE}" "${AUTH_POLICIES}"' >/tmp/cron_values 2>/tmp/cron_errors
 EXPECTED_VALUES="error timeout http_502|it's \"quoted\" \$HOME \`id\`|first line
 second line|developers:developers"
-check "a cron job loads the environment without errors" '[ ! -s /tmp/cron_errors ]'
-check "a cron job sees values with spaces, quotes and line breaks unchanged" '[ "$(cat /tmp/cron_values)" = "${EXPECTED_VALUES}" ]'
+[ ! -s /tmp/cron_errors ]; record "a cron job loads the environment without errors"
+[ "$(cat /tmp/cron_values)" = "${EXPECTED_VALUES}" ]; record "a cron job sees values with spaces, quotes and line breaks unchanged"
 
 service cron stop >/dev/null 2>&1
 echo "passed=${pass} failed=${fail}"

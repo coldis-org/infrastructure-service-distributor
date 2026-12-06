@@ -52,6 +52,7 @@ CONFIG_UPDATED=false
 # Works in a directory of its own, so a concurrent run cannot write the same temporary files.
 WORK_DIR=$(mktemp -d /tmp/nginx_update_nets.XXXXXX) || { echo "nginx_update_nets: [ERROR] Cannot create a work directory."; exit 1; }
 trap 'rm -rf "${WORK_DIR}"' EXIT
+trap 'rm -rf "${WORK_DIR}"; exit 1' INT TERM
 
 # Replaces a live configuration file atomically, so nginx never reads a half-written one: the
 # new content goes into a temporary copy next to it (same owner and mode, a name no include

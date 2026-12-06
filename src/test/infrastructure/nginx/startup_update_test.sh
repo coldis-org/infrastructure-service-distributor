@@ -60,6 +60,9 @@ chmod 664 "${NETWORKS_CONF_FILE}"
 INODE_BEFORE=$(stat -c %i "${NETWORKS_CONF_FILE}")
 echo "# stale" >> "${NETWORKS_CONF_FILE}"
 nginx_update_nets >/tmp/out_replace 2>&1
+[ $? = 0 ]; record "a run that changes a file asks for a reload (status 0)"
+nginx_update_nets >/tmp/out_unchanged 2>&1
+[ $? = 1 ]; record "a run with nothing to change does not ask for a reload (status 1)"
 [ "$(stat -c %i "${NETWORKS_CONF_FILE}")" != "${INODE_BEFORE}" ] && cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected; record "a changed file is replaced by a rename"
 [ "$(stat -c "%U:%G %a" "${NETWORKS_CONF_FILE}")" = "nginx:nginx 664" ]; record "a replaced file keeps its owner and mode"
 

@@ -60,9 +60,13 @@ replace_config_file() {
 	REPLACEMENT_FILE=${1}
 	CONFIG_FILE=${2}
 	TEMPORARY_CONFIG_FILE=$(mktemp "$(dirname "${CONFIG_FILE}")/.$(basename "${CONFIG_FILE}").XXXXXX")
-	cp -fp "${CONFIG_FILE}" "${TEMPORARY_CONFIG_FILE}"
-	cp -f "${REPLACEMENT_FILE}" "${TEMPORARY_CONFIG_FILE}"
-	mv -f "${TEMPORARY_CONFIG_FILE}" "${CONFIG_FILE}"
+	if ! { cp -fp "${CONFIG_FILE}" "${TEMPORARY_CONFIG_FILE}" \
+		&& cp -f "${REPLACEMENT_FILE}" "${TEMPORARY_CONFIG_FILE}" \
+		&& mv -f "${TEMPORARY_CONFIG_FILE}" "${CONFIG_FILE}"; }
+	then
+		echo "nginx_update_nets: [ERROR] Cannot replace ${CONFIG_FILE}; kept as it was."
+		rm -f "${TEMPORARY_CONFIG_FILE}"
+	fi
 }
 
 # Prepares network config.

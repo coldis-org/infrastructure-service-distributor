@@ -70,6 +70,7 @@ nginx_update_nets >/tmp/out_unchanged 2>&1
 DIG_DELAY=0.02 nginx_update_nets >/tmp/out_first 2>&1 &
 FIRST_PID=$!
 sleep 1
+kill -0 "${FIRST_PID}" 2>/dev/null; record "the first run is still running when the second starts"
 echo "# stale" >> "${NETWORKS_CONF_FILE}"
 DIG_DELAY=0.02 nginx_update_nets >/tmp/out_second 2>&1 &
 SECOND_PID=$!

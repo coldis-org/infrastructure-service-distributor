@@ -1,0 +1,105 @@
+#!/bin/bash
+
+# Behavioural tests for the boot sequence of nginx_entrypoint and for nginx_update_nets: cron
+# starts only after the initial update, the cron jobs get the boot environment back whole (values
+# with spaces, quotes, line breaks) from a root-only /etc/docker_env, and concurrent
+# nginx_update_nets runs neither share temporary files nor leave any behind. They run inside the
+# nginx image, with a stand-in for dig (no network):
+#
+#   docker build -t distributor-nginx-test src/main/infrastructure/nginx
+#   docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
+#     distributor-nginx-test /test/startup_update_test.sh
+#
+# Exits non-zero when any test fails.
+
+# Variables used only inside the strings check evaluates look unused to shellcheck.
+# shellcheck disable=SC2034
+set -u
+command -v nginx_update_nets >/dev/null || { echo "nginx_update_nets is not installed in this image"; exit 2; }
+
+pass=0; fail=0
+check() { if eval "$2"; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; fi; }
+
+# A dig stand-in, ahead of /usr/bin in PATH: answers siteN.<subdomain>.<host> with 10.9.0.N after
+# DIG_DELAY seconds, and records whether cron was running at the time.
+CRON_SEEN_FILE=/tmp/cron_seen_during_update
+cat > /usr/local/bin/dig <<'EOF'
+#!/bin/sh
+if [ -f /var/run/crond.pid ] && kill -0 "$(cat /var/run/crond.pid)" 2>/dev/null
+then
+	echo running >> /tmp/cron_seen_during_update
+fi
+sleep "${DIG_DELAY:-0}"
+HOST_NUMBER=$(echo "${2}" | sed 's/^site\([0-9]*\)\..*/\1/')
+echo "10.9.0.${HOST_NUMBER}"
+EOF
+chmod 755 /usr/local/bin/dig
+export HOST_NAME=example.test
+
+NETWORKS_CONF_FILE=/etc/nginx/conf.d/general.d/networks.conf
+REQLIMITZONE_CONF_FILE=/etc/nginx/conf.d/http.d/reqlimitzone.conf
+NET_CONF_FILE=/etc/nginx/conf.d/include.d/access-intranet.conf
+
+# Leftovers: the sed backup copies (.newe), work directories and temporary copies beside the live files.
+leftovers() {
+	find /tmp /etc/nginx \( -name '*.newe' -o -name 'nginx_update_nets.*' -o -name '.*.conf.*' \) 2>/dev/null
+}
+
+# A single run is the reference for what the files hold.
+nginx_update_nets >/tmp/out_single 2>&1
+cp "${NETWORKS_CONF_FILE}" /tmp/networks.expected
+cp "${REQLIMITZONE_CONF_FILE}" /tmp/reqlimitzone.expected
+cp "${NET_CONF_FILE}" /tmp/access-intranet.expected
+check "a run adds every resolved host to networks.conf" '[ "$(grep -c "\"intranet\";" /tmp/networks.expected)" = 200 ]'
+check "a run allows every resolved host in access-intranet.conf" '[ "$(grep -c "^allow 10\.9\.0\." /tmp/access-intranet.expected)" = 200 ]'
+check "a run leaves no sed backup, work directory or temporary copy" '[ -z "$(leftovers)" ]'
+
+# A changed file is replaced by a rename (a new inode), not rewritten in place, and keeps the
+# owner and mode it had.
+chown nginx:nginx "${NETWORKS_CONF_FILE}"
+chmod 664 "${NETWORKS_CONF_FILE}"
+INODE_BEFORE=$(stat -c %i "${NETWORKS_CONF_FILE}")
+echo "# stale" >> "${NETWORKS_CONF_FILE}"
+nginx_update_nets >/tmp/out_replace 2>&1
+check "a changed file is replaced by a rename" '[ "$(stat -c %i "${NETWORKS_CONF_FILE}")" != "${INODE_BEFORE}" ] && cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected'
+check "a replaced file keeps its owner and mode" '[ "$(stat -c "%U:%G %a" "${NETWORKS_CONF_FILE}")" = "nginx:nginx 664" ]'
+
+# Two overlapping runs (as the entrypoint's and cron's used to) each work on their own files.
+DIG_DELAY=0.02 nginx_update_nets >/tmp/out_first 2>&1 &
+FIRST_PID=$!
+sleep 1
+echo "# stale" >> "${NETWORKS_CONF_FILE}"
+DIG_DELAY=0.02 nginx_update_nets >/tmp/out_second 2>&1 &
+SECOND_PID=$!
+wait "${FIRST_PID}" "${SECOND_PID}"
+check "overlapping runs write complete networks.conf" 'cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.expected'
+check "overlapping runs write complete reqlimitzone.conf" 'cmp -s "${REQLIMITZONE_CONF_FILE}" /tmp/reqlimitzone.expected'
+check "overlapping runs write complete access-intranet.conf" 'cmp -s "${NET_CONF_FILE}" /tmp/access-intranet.expected'
+check "overlapping runs report no file errors" '! grep -qi "no such file\|cannot" /tmp/out_first /tmp/out_second'
+check "overlapping runs leave no sed backup, work directory or temporary copy" '[ -z "$(leftovers)" ]'
+
+# The boot sequence, with values cron jobs used to lose, and a stale world-readable docker_env
+# from an earlier start of the same container.
+echo "STALE=1" > /etc/docker_env
+chmod 644 /etc/docker_env
+rm -f "${CRON_SEEN_FILE}"
+export PROXY_NEXT_UPSTREAM="error timeout http_502"
+export QUOTED_VALUE="it's \"quoted\" \$HOME \`id\`"
+export MULTILINE_VALUE="first line
+second line"
+DIG_DELAY=0 nginx_entrypoint sh -c 'cp /etc/docker_env /tmp/docker_env.copy; stat -c "%U %a" /etc/docker_env > /tmp/docker_env.stat' >/tmp/out_entrypoint 2>&1
+check "cron is not running during the entrypoint's initial update" '[ ! -s "${CRON_SEEN_FILE}" ] && grep -q "No changes detected in network files\|Changes detected in network files" /tmp/out_entrypoint'
+check "cron is running once the entrypoint is done" '[ -f /var/run/crond.pid ] && kill -0 "$(cat /var/run/crond.pid)" 2>/dev/null'
+check "docker_env is owned by root, mode 600, even over a stale world-readable one" '[ "$(cat /tmp/docker_env.stat)" = "root 600" ]'
+check "docker_env keeps nothing of the stale file" '! grep -q "STALE" /tmp/docker_env.copy'
+
+# What a cron job sees: the line of nginx_jobs, in a clean environment, under /bin/sh.
+env -i /bin/sh -c 'set -a; . /etc/docker_env; set +a; printf "%s|%s|%s|%s" "${PROXY_NEXT_UPSTREAM}" "${QUOTED_VALUE}" "${MULTILINE_VALUE}" "${AUTH_POLICIES}"' >/tmp/cron_values 2>/tmp/cron_errors
+EXPECTED_VALUES="error timeout http_502|it's \"quoted\" \$HOME \`id\`|first line
+second line|developers:developers"
+check "a cron job loads the environment without errors" '[ ! -s /tmp/cron_errors ]'
+check "a cron job sees values with spaces, quotes and line breaks unchanged" '[ "$(cat /tmp/cron_values)" = "${EXPECTED_VALUES}" ]'
+
+service cron stop >/dev/null 2>&1
+echo "passed=${pass} failed=${fail}"
+[ "${fail}" = 0 ]

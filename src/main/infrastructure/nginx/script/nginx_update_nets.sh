@@ -53,13 +53,21 @@ ${DEBUG} && DIFF_OUT=/dev/stdout
 # Default parameters.
 CONFIG_UPDATED=false
 
-# Removes temporary files.
-rm -f ${OLD_NET_CONF_FILE} ${NEW_NET_CONF_FILE} \
-	${OLD_NET_HTTP_CONF_FILE} ${NEW_NET_HTTP_CONF_FILE} \
-	${OLD_REQLIMITZONE_CONF_FILE} ${NEW_REQLIMITZONE_CONF_FILE} \
-	${OLD_REQLIMIT_CONF_FILE} ${NEW_REQLIMIT_CONF_FILE} \
-	${OLD_LOCALNET_CONF_FILE} ${NEW_LOCALNET_CONF_FILE} \
-	${OLD_NETWORKS_CONF_FILE} ${NEW_NETWORKS_CONF_FILE} 
+# Works in a directory of its own, so a concurrent run cannot write the same temporary files.
+WORK_DIR=$(mktemp -d /tmp/nginx_update_nets.XXXXXX) || { echo "nginx_update_nets: [ERROR] Cannot create a work directory."; exit 1; }
+trap 'rm -rf "${WORK_DIR}"' EXIT
+
+# Replaces a live configuration file atomically, so nginx never reads a half-written one: the
+# new content goes into a temporary copy next to it (same owner and mode, a name no include
+# matches), which is then renamed over it.
+replace_config_file() {
+	REPLACEMENT_FILE=${1}
+	CONFIG_FILE=${2}
+	TEMPORARY_CONFIG_FILE=$(mktemp "$(dirname "${CONFIG_FILE}")/.$(basename "${CONFIG_FILE}").XXXXXX")
+	cp -fp "${CONFIG_FILE}" "${TEMPORARY_CONFIG_FILE}"
+	cp -f "${REPLACEMENT_FILE}" "${TEMPORARY_CONFIG_FILE}"
+	mv -f "${TEMPORARY_CONFIG_FILE}" "${CONFIG_FILE}"
+}
 
 # Prepares network config.
 NETWORKS_CONF_FILE=${GENERAL_CONF_FILE_PATH}/networks.conf
@@ -67,8 +75,8 @@ if [ ! -f ${NETWORKS_CONF_FILE} ]
 then
     touch ${NETWORKS_CONF_FILE}
 fi
-OLD_NETWORKS_CONF_FILE=/tmp/networks.conf.old
-NEW_NETWORKS_CONF_FILE=/tmp/networks.conf.new
+OLD_NETWORKS_CONF_FILE=${WORK_DIR}/networks.conf.old
+NEW_NETWORKS_CONF_FILE=${WORK_DIR}/networks.conf.new
 cp -f ${NETWORKS_CONF_FILE} ${OLD_NETWORKS_CONF_FILE}
 cp -f ${GENERAL_CONF_FILE_PATH}/networks.conf.default ${NEW_NETWORKS_CONF_FILE}
 
@@ -78,8 +86,8 @@ if [ ! -f ${REQLIMITZONE_CONF_FILE} ]
 then
     touch ${REQLIMITZONE_CONF_FILE}
 fi
-OLD_REQLIMITZONE_CONF_FILE=/tmp/reqlimitzone.conf.old
-NEW_REQLIMITZONE_CONF_FILE=/tmp/reqlimitzone.conf.new
+OLD_REQLIMITZONE_CONF_FILE=${WORK_DIR}/reqlimitzone.conf.old
+NEW_REQLIMITZONE_CONF_FILE=${WORK_DIR}/reqlimitzone.conf.new
 cp -f ${REQLIMITZONE_CONF_FILE} ${OLD_REQLIMITZONE_CONF_FILE}
 cp -f ${HTTP_CONF_FILE_PATH}/reqlimitzone.conf.default ${NEW_REQLIMITZONE_CONF_FILE}
 
@@ -89,8 +97,8 @@ if [ ! -f ${REQLIMIT_CONF_FILE} ]
 then
     touch ${REQLIMIT_CONF_FILE}
 fi
-OLD_REQLIMIT_CONF_FILE=/tmp/reqlimit.conf.old
-NEW_REQLIMIT_CONF_FILE=/tmp/reqlimit.conf.new
+OLD_REQLIMIT_CONF_FILE=${WORK_DIR}/reqlimit.conf.old
+NEW_REQLIMIT_CONF_FILE=${WORK_DIR}/reqlimit.conf.new
 cp -f ${REQLIMIT_CONF_FILE} ${OLD_REQLIMIT_CONF_FILE}
 cp -f ${INCLUDE_CONF_FILE_PATH}/reqlimit.conf.default ${NEW_REQLIMIT_CONF_FILE}
 
@@ -104,8 +112,8 @@ then
 	then
 	    touch ${LOCALNET_CONF_FILE}
 	fi
-	OLD_LOCALNET_CONF_FILE=/tmp/access-localnet.conf.old
-	NEW_LOCALNET_CONF_FILE=/tmp/access-localnet.conf.new	
+	OLD_LOCALNET_CONF_FILE=${WORK_DIR}/access-localnet.conf.old
+	NEW_LOCALNET_CONF_FILE=${WORK_DIR}/access-localnet.conf.new	
 	cp -f ${LOCALNET_CONF_FILE} ${OLD_LOCALNET_CONF_FILE}
 	echo "" > ${NEW_LOCALNET_CONF_FILE}
 	
@@ -117,13 +125,13 @@ then
 	    echo "allow ${LOCALNET_IP};" >> ${NEW_LOCALNET_CONF_FILE}
 
 		# Adds the local network to exception list in reqlimit config.
-		sed -ie "s|\(# Network definitions\.\)|\1\n    ${LOCALNET_IP}\t\t\t\"localnet\"\;|" ${NEW_NETWORKS_CONF_FILE}
+		sed -i -e "s|\(# Network definitions\.\)|\1\n    ${LOCALNET_IP}\t\t\t\"localnet\"\;|" ${NEW_NETWORKS_CONF_FILE}
 
 	done
 	
 	# Adds the local network to exception list in reqlimit config.
-	sed -ie "s|\(# Removes IPs from other networks\.\)|\1\n    \"localnet\"\t\t\t\"\";|" ${NEW_NETWORKS_CONF_FILE}
-	sed -ie "s|\(# Removes IPs from local network\.\)|\1\n    \"localnet\"\t\t\t\"\";|" ${NEW_NETWORKS_CONF_FILE}
+	sed -i -e "s|\(# Removes IPs from other networks\.\)|\1\n    \"localnet\"\t\t\t\"\";|" ${NEW_NETWORKS_CONF_FILE}
+	sed -i -e "s|\(# Removes IPs from local network\.\)|\1\n    \"localnet\"\t\t\t\"\";|" ${NEW_NETWORKS_CONF_FILE}
 
 fi
 
@@ -136,10 +144,10 @@ do
 	NET_SUBDOMAIN=$(echo "${NET_PAIR}" | sed -e "s/^[^\/]*[\/$]\(.*\)$/\1/")
 
 	# Adds the network to the network options.
-	sed -ie "s|\(# Removes IPs from other networks\.\)|\1\n    \"${NET}\"\t\t\t\"\";|g" ${NEW_NETWORKS_CONF_FILE}
+	sed -i -e "s|\(# Removes IPs from other networks\.\)|\1\n    \"${NET}\"\t\t\t\"\";|g" ${NEW_NETWORKS_CONF_FILE}
 
 	# Adds the network reqlimit key.
-    sed -ie "s|\(# Defines request limit zones for specific networks\.\)|\1\nlimit_req_zone \$localnet_ip_key zone=one:10m rate=1r/s|" ${NEW_REQLIMITZONE_CONF_FILE} 
+    sed -i -e "s|\(# Defines request limit zones for specific networks\.\)|\1\nlimit_req_zone \$localnet_ip_key zone=one:10m rate=1r/s|" ${NEW_REQLIMITZONE_CONF_FILE} 
 
 	# Creates a key for the network IP addresses
 	if ! ( cat ${NEW_NETWORKS_CONF_FILE} | grep -q "map \$network \$remote_addr_${NET} {" )
@@ -166,7 +174,7 @@ limit_req_zone \$remote_addr_${NET} zone=${NET}_http_limit:${REQLIMIT_ZONE_SIZE}
 " >> ${NEW_REQLIMITZONE_CONF_FILE}
 	
 	# Adds the request limit for the network.
-	sed -ie "s|\(# Configures request limits\.\)|\1\nlimit_req zone=${NET}_http_limit nodelay;|" ${NEW_REQLIMITZONE_CONF_FILE}
+	sed -i -e "s|\(# Configures request limits\.\)|\1\nlimit_req zone=${NET}_http_limit nodelay;|" ${NEW_REQLIMITZONE_CONF_FILE}
 
 	# Creates the access files.
 	NET_CONF_FILE=${INCLUDE_CONF_FILE_PATH}/access-${NET}.conf
@@ -179,12 +187,12 @@ limit_req_zone \$remote_addr_${NET} zone=${NET}_http_limit:${REQLIMIT_ZONE_SIZE}
 	then
 	    touch ${NET_HTTP_CONF_FILE}
     fi
-    OLD_NET_CONF_FILE=/tmp/access-${NET}.conf.old
-    NEW_NET_CONF_FILE=/tmp/access-${NET}.conf.new
+    OLD_NET_CONF_FILE=${WORK_DIR}/access-${NET}.conf.old
+    NEW_NET_CONF_FILE=${WORK_DIR}/access-${NET}.conf.new
     cp -f ${NET_CONF_FILE} ${OLD_NET_CONF_FILE}
     cp -f ${INCLUDE_CONF_FILE_PATH}/access-anynet.conf.default ${NEW_NET_CONF_FILE}
-    OLD_NET_HTTP_CONF_FILE=/tmp/access-${NET}-http.conf.old
-    NEW_NET_HTTP_CONF_FILE=/tmp/access-${NET}-http.conf.new
+    OLD_NET_HTTP_CONF_FILE=${WORK_DIR}/access-${NET}-http.conf.old
+    NEW_NET_HTTP_CONF_FILE=${WORK_DIR}/access-${NET}-http.conf.new
     cp -f ${NET_HTTP_CONF_FILE} ${OLD_NET_HTTP_CONF_FILE}
     
     # HTTP conf file imcludes the TCP config.
@@ -246,7 +254,7 @@ if (\$${NET}_header_check = \"${NET}-not-checked\") {
 				# Adds the ip to the network list.
 				if ! ( cat ${NEW_NETWORKS_CONF_FILE} | grep -q "${NET_IP}" )
 				then
-					sed -ie "s|\(# Network definitions\.\)|\1\n    ${NET_IP}\t\t\t\"${NET}\"\;|" ${NEW_NETWORKS_CONF_FILE}
+					sed -i -e "s|\(# Network definitions\.\)|\1\n    ${NET_IP}\t\t\t\"${NET}\"\;|" ${NEW_NETWORKS_CONF_FILE}
 				fi
 				
 			# If the Intranet IP is not valid.
@@ -266,8 +274,8 @@ if (\$${NET}_header_check = \"${NET}-not-checked\") {
     fi
     if ${CONFIG_UPDATED}
 	then
-		cp -f ${NEW_NET_CONF_FILE} ${NET_CONF_FILE}
-		cp -f ${NEW_NET_HTTP_CONF_FILE} ${NET_HTTP_CONF_FILE}
+		replace_config_file ${NEW_NET_CONF_FILE} ${NET_CONF_FILE}
+		replace_config_file ${NEW_NET_HTTP_CONF_FILE} ${NET_HTTP_CONF_FILE}
 	fi
 	rm -f ${OLD_NET_CONF_FILE} ${NEW_NET_CONF_FILE} \
         ${OLD_NET_HTTP_CONF_FILE} ${NEW_NET_HTTP_CONF_FILE}
@@ -286,17 +294,14 @@ fi
 ${DEBUG} && echo "nginx_update_nets: [DEBUG] CONFIG_UPDATED=${CONFIG_UPDATED}"
 if ${CONFIG_UPDATED}
 then
-	cp -f ${NEW_LOCALNET_CONF_FILE} ${LOCALNET_CONF_FILE}
-	cp -f ${NEW_REQLIMITZONE_CONF_FILE} ${REQLIMITZONE_CONF_FILE}
-	cp -f ${NEW_REQLIMIT_CONF_FILE} ${REQLIMIT_CONF_FILE}
-	cp -f ${NEW_NETWORKS_CONF_FILE} ${NETWORKS_CONF_FILE}
+	if [ -n "${LOCALNET_CONF_FILE}" ]
+	then
+		replace_config_file ${NEW_LOCALNET_CONF_FILE} ${LOCALNET_CONF_FILE}
+	fi
+	replace_config_file ${NEW_REQLIMITZONE_CONF_FILE} ${REQLIMITZONE_CONF_FILE}
+	replace_config_file ${NEW_REQLIMIT_CONF_FILE} ${REQLIMIT_CONF_FILE}
+	replace_config_file ${NEW_NETWORKS_CONF_FILE} ${NETWORKS_CONF_FILE}
 fi
-
-# Removes temporary files.
-rm -f ${OLD_REQLIMITZONE_CONF_FILE} ${NEW_REQLIMITZONE_CONF_FILE} \
-	${OLD_REQLIMIT_CONF_FILE} ${NEW_REQLIMIT_CONF_FILE} \
-	${OLD_LOCALNET_CONF_FILE} ${NEW_LOCALNET_CONF_FILE} \
-	${OLD_NETWORKS_CONF_FILE} ${NEW_NETWORKS_CONF_FILE} 
 
 # Returns if the configuration was updated.
 if ${CONFIG_UPDATED}

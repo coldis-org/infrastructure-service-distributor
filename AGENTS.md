@@ -71,6 +71,19 @@ docker run --rm -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
 Run it on any change to `include.d/hashed-static*.conf`, `http.d/hashed-static.conf`,
 `http.d/cache.conf` or the `HASHED_STATIC_*` defaults, and record the result the same way.
 
+The startup and network update test runs the same way (no network, a stand-in for `dig`), against
+`nginx_entrypoint` and `nginx_update_nets`: cron starts only after the initial update, the cron jobs
+get every boot value back from a root-only `/etc/docker_env`, and overlapping network updates
+neither share nor leave temporary files:
+
+```bash
+docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
+  coldis/infrastructure-service-distributor-nginx:<tag> /test/startup_update_test.sh
+```
+
+Run it on any change to `nginx_entrypoint`, `nginx_update_nets` or the cron tables, and record the
+result the same way.
+
 The pgbouncer test runs on the host with docker: a throwaway OpenLDAP and PostgreSQL, the image
 under test and a psql client on a private network (needs network once, for slapd and postgres):
 
@@ -88,7 +101,9 @@ Run it on any change to the `pg` image, and record the result the same way.
   `$variable` whose name matches an environment variable is replaced.
 - **Cron tables are templates too.** `nginx_jobs` uses `${CERT_UPDATE_SCHEDULE}`,
   `${CONFIG_UPDATE_SCHEDULE}`, `${CERT_CLEANUP_SCHEDULE}`, rendered by `nginx_entrypoint`. Jobs
-  load the boot environment from `/etc/docker_env` and log to `/proc/1/fd/1`.
+  load the boot environment from `/etc/docker_env` (written with `export -p`, so quoted; mode 600,
+  root's) and log to `/proc/1/fd/1`. The entrypoint starts cron only after its own initial update,
+  which cron's `nginx_update_all_config` would otherwise race on the same files.
 - **`nginx-config` replaces `nginx_jobs` wholesale** (same file name), so a job added to the
   `nginx` table must be added to the `nginx-config` one as well.
 - **A broken config file is moved aside, not fatal.** `nginx_check_config` moves the file with the

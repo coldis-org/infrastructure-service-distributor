@@ -1,0 +1,94 @@
+diff --git a/include/stats.h b/include/stats.h
+index 6fa1de5..64acd39 100644
+--- a/include/stats.h
++++ b/include/stats.h
+@@ -21,4 +21,5 @@ void stats_setup(void);
+ bool admin_database_stats(PgSocket *client, struct StatList *pool_list)  _MUSTCHECK;
+ bool admin_database_stats_totals(PgSocket *client, struct StatList *pool_list)  _MUSTCHECK;
+ bool admin_database_stats_averages(PgSocket *client, struct StatList *pool_list)  _MUSTCHECK;
++bool admin_pool_stats(PgSocket *client, struct StatList *pool_list)  _MUSTCHECK;
+ bool show_stat_totals(PgSocket *client, struct StatList *pool_list)  _MUSTCHECK;
+diff --git a/src/admin.c b/src/admin.c
+index 5cdb96f..e49ed6d 100644
+--- a/src/admin.c
++++ b/src/admin.c
+@@ -1338,7 +1338,7 @@ static bool admin_show_help(PgSocket *admin, const char *arg)
+ 		     "\tSHOW PEERS|PEER_POOLS\n"
+ 		     "\tSHOW SOCKETS|ACTIVE_SOCKETS|LISTS|MEM|STATE\n"
+ 		     "\tSHOW DNS_HOSTS|DNS_ZONES\n"
+-		     "\tSHOW STATS|STATS_TOTALS|STATS_AVERAGES|TOTALS\n"
++		     "\tSHOW STATS|STATS_TOTALS|STATS_AVERAGES|TOTALS|POOL_STATS\n"
+ 		     "\tSET key = arg\n"
+ 		     "\tRELOAD\n"
+ 		     "\tPAUSE [<db>]\n"
+@@ -1389,6 +1389,11 @@ static bool admin_show_stats_averages(PgSocket *admin, const char *arg)
+ 	return admin_database_stats_averages(admin, &pool_list);
+ }
+ 
++static bool admin_show_pool_stats(PgSocket *admin, const char *arg)
++{
++	return admin_pool_stats(admin, &pool_list);
++}
++
+ static bool admin_show_totals(PgSocket *admin, const char *arg)
+ {
+ 	return show_stat_totals(admin, &pool_list);
+@@ -1410,6 +1415,7 @@ static struct cmd_lookup show_map [] = {
+ 	{"stats", admin_show_stats},
+ 	{"stats_totals", admin_show_stats_totals},
+ 	{"stats_averages", admin_show_stats_averages},
++	{"pool_stats", admin_show_pool_stats},
+ 	{"users", admin_show_users},
+ 	{"version", admin_show_version},
+ 	{"totals", admin_show_totals},
+diff --git a/src/stats.c b/src/stats.c
+index 19b0c76..ffd85c5 100644
+--- a/src/stats.c
++++ b/src/stats.c
+@@ -246,6 +246,46 @@ bool admin_database_stats_totals(PgSocket *client, struct StatList *pool_list)
+ 	return true;
+ }
+ 
++/* SHOW POOL_STATS: the totals of SHOW STATS_TOTALS, one row per database/user pair. */
++bool admin_pool_stats(PgSocket *client, struct StatList *pool_list)
++{
++	PgPool *pool;
++	struct List *item;
++	PgStats *stat;
++	PktBuf *buf;
++
++	buf = pktbuf_dynamic(512);
++	if (!buf) {
++		admin_error(client, "no mem");
++		return true;
++	}
++
++	pktbuf_write_RowDescription(buf, "ssNNNNNNNNNNNN", "database", "user",
++				    "server_assignment_count",
++				    "xact_count", "query_count",
++				    "bytes_received", "bytes_sent",
++				    "xact_time", "query_time",
++				    "wait_time", "client_parse_count",
++				    "server_parse_count", "bind_count",
++				    "client_login_count");
++	statlist_for_each(item, pool_list) {
++		pool = container_of(item, PgPool, head);
++		stat = &pool->stats;
++		pktbuf_write_DataRow(buf, "ssNNNNNNNNNNNN",
++				     pool->db->name, pool->user_credentials->name,
++				     stat->server_assignment_count,
++				     stat->xact_count, stat->query_count,
++				     stat->client_bytes, stat->server_bytes,
++				     stat->xact_time, stat->query_time,
++				     stat->wait_time, stat->ps_client_parse_count,
++				     stat->ps_server_parse_count, stat->ps_bind_count,
++				     stat->client_login_count);
++	}
++	admin_flush(client, buf, "SHOW");
++
++	return true;
++}
++
+ static void write_stats_averages(PktBuf *buf, PgStats *stat, PgStats *old, char *dbname)
+ {
+ 	PgStats avg;

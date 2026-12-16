@@ -20,7 +20,8 @@ pass=0; fail=0
 record() { CONDITION_STATUS=$?; if [ "${CONDITION_STATUS}" = 0 ]; then pass=$((pass+1)); echo "PASS: ${1}"; else fail=$((fail+1)); echo "FAIL: ${1}"; fi; }
 
 # A dig stand-in, ahead of /usr/bin in PATH: answers siteN.<subdomain>.<host> with 10.9.0.N after
-# DIG_DELAY seconds, and records whether cron was running at the time.
+# DIG_DELAY seconds, and records whether cron was running at the time. With DIG_TXT set, site7 has
+# no address, only a TXT record with that value.
 CRON_SEEN_FILE=/tmp/cron_seen_during_update
 cat > /usr/local/bin/dig <<'EOF'
 #!/bin/sh
@@ -30,6 +31,11 @@ then
 fi
 sleep "${DIG_DELAY:-0}"
 HOST_NUMBER=$(echo "${2}" | sed 's/^site\([0-9]*\)\..*/\1/')
+if [ -n "${DIG_TXT}" ] && [ "${HOST_NUMBER}" = 7 ]
+then
+	[ "${3}" = TXT ] && echo "\"${DIG_TXT}\""
+	exit 0
+fi
 echo "10.9.0.${HOST_NUMBER}"
 EOF
 chmod 755 /usr/local/bin/dig
@@ -52,6 +58,17 @@ cp "${NET_CONF_FILE}" /tmp/access-intranet.expected
 [ "$(grep -c "\"intranet\";" /tmp/networks.expected)" = 200 ]; record "a run adds every resolved host to networks.conf"
 [ "$(grep -c "^allow 10\.9\.0\." /tmp/access-intranet.expected)" = 200 ]; record "a run allows every resolved host in access-intranet.conf"
 [ -z "$(leftovers)" ]; record "a run leaves no sed backup, work directory or temporary copy"
+
+# A block in a TXT record goes in both files; a range too wide or an invalid address does not.
+DIG_TXT=10.8.0.32/28 nginx_update_nets >/tmp/out_block 2>&1
+grep -qx "allow 10\.8\.0\.32/28;" "${NET_CONF_FILE}"; record "a block in a TXT record is allowed in access-intranet.conf"
+grep -q "10\.8\.0\.32/28.*\"intranet\";" "${NETWORKS_CONF_FILE}"; record "a block in a TXT record is added to networks.conf"
+for INVALID_BLOCK in 0.0.0.0/0 10.8.0.0/16 999.8.0.32/28 10.8.0.32 999.8.0.32
+do
+	DIG_TXT=${INVALID_BLOCK} nginx_update_nets >/tmp/out_block 2>&1
+	! grep -qF "allow ${INVALID_BLOCK};" "${NET_CONF_FILE}"; record "a TXT record with ${INVALID_BLOCK} is ignored"
+done
+nginx_update_nets >/tmp/out_block 2>&1
 
 # A changed file is replaced by a rename (a new inode), not rewritten in place, and keeps the
 # owner and mode it had.

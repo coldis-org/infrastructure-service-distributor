@@ -70,6 +70,13 @@ replace_config_file() {
 	fi
 }
 
+# If the argument is a network block (CIDR) that a siteN TXT record may hold: a valid IPv4 address
+# and a prefix from /24 to /32, so a mistyped record can neither break the configuration nor open
+# a list to a wide range.
+is_network_block() {
+	echo "${1}" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/(2[4-9]|3[0-2])$'
+}
+
 # Prepares network config.
 NETWORKS_CONF_FILE=${GENERAL_CONF_FILE_PATH}/networks.conf
 if [ ! -f ${NETWORKS_CONF_FILE} ]
@@ -244,8 +251,15 @@ if (\$${NET}_header_check = \"${NET}-not-checked\") {
 			# If the Intranet IP is valid.
 			NET_IP=$( dig +short site${HOST_NUMBER}.${NET_SUBDOMAIN}.${HOST_NAME} | tail -1 )
 			
-		    # If the IP is valid.
-			if expr "${NET_IP}" : '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null; then
+			# Without an address, the entry may be a whole block, in a TXT record.
+			if [ -z "${NET_IP}" ]
+			then
+				NET_IP=$( dig +short site${HOST_NUMBER}.${NET_SUBDOMAIN}.${HOST_NAME} TXT | tail -1 | tr -d '"' )
+				is_network_block "${NET_IP}" || NET_IP=
+			fi
+			
+		    # If the IP, or the block, is valid.
+			if expr "${NET_IP}" : '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null || is_network_block "${NET_IP}"; then
 			
 				# Replaces them in the net file. Get the next line after entry from file.
 				NEW_HOST_CONFIG="allow ${NET_IP};"

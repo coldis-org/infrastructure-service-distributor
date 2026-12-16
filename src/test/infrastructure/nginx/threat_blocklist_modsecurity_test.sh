@@ -15,9 +15,9 @@
 # access once, to install openssl if the image lacks it.
 # Exits non-zero when any test fails.
 
-# No -e: every check runs and records its own status (ok reads the status of
-# the command before it).
-set -uo pipefail
+# Setup stops on the first failure; the checks run without -e, each recording
+# its own status (ok reads the status of the command before it).
+set -euo pipefail
 command -v nginx_update_threat_blocklist_modsecurity >/dev/null \
 	|| { echo "nginx_update_threat_blocklist_modsecurity is not installed in this image"; exit 2; }
 if ! command -v openssl >/dev/null || [ ! -d /usr/local/share/ca-certificates ]
@@ -157,6 +157,7 @@ EOF
 sed -i "s#WORK_DIR#${WORK}#g" /etc/nginx/nginx.conf
 nginx -t -q && nginx || { echo "test nginx failed to start"; exit 2; }
 
+set +e
 pass=0; fail=0
 # Records the exit status of the command just before it.
 ok() { local status=$?; if [ ${status} -eq 0 ]; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; cat "${WORK}/out"; fi; }
@@ -216,6 +217,7 @@ pull emptytier
 [ $RC = 0 ] && nginx -t -q 2>/dev/null; ok "a referenced tier with an empty list is accepted"
 pull none
 [ $RC = 0 ] && ! grep -q SecRule "$D/rules.conf"; ok "rules with no tier are accepted and clear the rules"
+grep -q "^WARN: .*every threat blocklist rule is removed" "${WORK}/out"; ok "dropping from some rules to none is logged as a warning"
 reload
 [ "$(as $HIGH /)" = 200 ]; ok "with no rule, a formerly denied address passes"
 
@@ -230,6 +232,21 @@ run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.
 [ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a token with a non-https URL stops the pull"
 run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
 ! grep -rqs t0k3n /tmp "${D}"; ok "the token is not left in any file after a pull"
+run THREAT_BLOCKLIST_TOKEN="$(printf 'abc\ncheck_certificate = off')" THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
+[ $RC = 1 ] && grep -q "THREAT_BLOCKLIST_TOKEN holds characters" "${WORK}/out"; ok "a token that could add wget directives is refused"
+THREAT_BLOCKLIST_TOKEN=s1gn4l THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/slow/m" \
+	nginx_update_threat_blocklist_modsecurity >"${WORK}/out" 2>&1 &
+sleep 1; kill -TERM $!; wait $!
+! grep -rqs s1gn4l /tmp "${D}"; ok "the token is not left in any file when the pull is killed"
+
+# A run killed between the two renames of the swap.
+pull valid; BEFORE=$(snapshot)
+mv "$D" "$D.old"
+pull valid
+[ -d "$D" ] && [ ! -e "$D.old" ] && [ "$(snapshot)" = "$BEFORE" ] && nginx -t -q 2>/dev/null; ok "a directory left only as .old is restored on the next run"
+rm -rf "$D" "$D.old"
+run THREAT_BLOCKLIST_MODSECURITY_URL=
+[ -f "$D/rules.conf" ] && ! grep -q SecRule "$D/rules.conf" && nginx -t -q 2>/dev/null; ok "a missing rules directory is recreated empty, so nginx still loads"
 
 # Switched off.
 pull valid

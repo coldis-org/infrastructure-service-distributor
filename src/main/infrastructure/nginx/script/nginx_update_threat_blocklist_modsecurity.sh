@@ -112,7 +112,8 @@ printable() {
 etag_of() {
 	head -n 1 "$1" | sed -n 's/^# threat-blocklist etag=\([0-9a-f]\{64\}\)\([[:space:]].*\)\{0,1\}$/\1/p'
 }
-# Replaces the live directory with a staged one.
+# Replaces the live directory with a staged one. Between its two renames the
+# live directory is missing; restore_dir repairs a run killed there.
 install_dir() {
 	rm -rf "${DIR}.old"
 	if [ -d "${DIR}" ] && ! mv "${DIR}" "${DIR}.old"
@@ -136,12 +137,28 @@ install_dir() {
 # rules file's own directory; nginx runs from /, and so does the check below.
 cd /
 mkdir -p "$(dirname "${DIR}")"
+# nginx loads rules.conf for every virtual host: never leave it missing. A run
+# killed inside install_dir leaves only ${DIR}.old, which is brought back.
+if [ ! -d "${DIR}" ] && [ -d "${DIR}.old" ]
+then
+	mv "${DIR}.old" "${DIR}"
+	echo "${NAME}: ${DIR} was missing; restored the previous rules."
+fi
+if [ ! -f "${RULES}" ]
+then
+	mkdir -p "${DIR}"
+	printf '# threat-blocklist: no rule yet.\n' > "${RULES}"
+	chown -R nginx:nginx "${DIR}" 2>/dev/null || true
+	echo "${NAME}: ${RULES} was missing; wrote an empty one."
+fi
 # Staged beside the live directory, so the swap is a rename on one filesystem.
 STAGE=$(mktemp -d "${DIR}.new.XXXXXX")
 DOWNLOADS=$(mktemp -d)
 WGET_CONFIG=$(mktemp)
 CANDIDATE_CONF=$(mktemp)
 trap 'rm -rf "${STAGE}" "${DOWNLOADS}" "${WGET_CONFIG}" "${CANDIDATE_CONF}"' EXIT
+# A signal exits through the EXIT trap, so the token file goes too.
+trap 'exit 1' INT TERM
 chmod 755 "${STAGE}"
 chmod 600 "${WGET_CONFIG}"
 
@@ -174,6 +191,13 @@ case "${URL}" in
 	https://*) ;;
 	*)
 		echo "${NAME}: ${URL} is not https; keeping previous rules."
+		exit 1
+		;;
+esac
+# The token goes into a wget config file: a newline would add directives.
+case "${THREAT_BLOCKLIST_TOKEN}" in
+	*[!A-Za-z0-9._~+/=-]*)
+		echo "${NAME}: THREAT_BLOCKLIST_TOKEN holds characters a bearer token does not use; keeping previous rules."
 		exit 1
 		;;
 esac
@@ -288,6 +312,10 @@ then
 	exit 1
 fi
 
+if has_rules "${RULES}" && ! has_rules "${STAGE}/rules.conf"
+then
+	echo "WARN: ${NAME}: the service sent no tier; every threat blocklist rule is removed."
+fi
 if ! install_dir "${STAGE}"
 then
 	echo "${NAME}: could not replace ${DIR}; keeping previous rules."

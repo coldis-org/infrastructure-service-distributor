@@ -56,6 +56,13 @@ case "${THREAT_BLOCKLIST_TIMEOUT}" in
 		;;
 esac
 DIR="${THREAT_BLOCKLIST_MODSECURITY_DIR%/}"
+# The directory is written into the rules as an absolute list path.
+case "${DIR}" in
+	/*[!A-Za-z0-9._/-]*|[!/]*|'')
+		echo "nginx_update_threat_blocklist_modsecurity: THREAT_BLOCKLIST_MODSECURITY_DIR must be an absolute path of letters, digits and ._/-."
+		exit 1
+		;;
+esac
 RULES="${DIR}/rules.conf"
 NAME=nginx_update_threat_blocklist_modsecurity
 DEADLINE=$(( $(date +%s) + THREAT_BLOCKLIST_TIMEOUT * 3 ))
@@ -128,13 +135,35 @@ install_dir() {
 		fi
 		return 1
 	fi
-	rm -rf "${DIR}.old"
 	chown -R nginx:nginx "${DIR}" 2>/dev/null || true
 	return 0
 }
+# Installs a staged directory and keeps it only if the full nginx configuration
+# still loads (a 514xx id clashing with a virtual host's inline rule fails only
+# there); otherwise the previous directory comes back. A configuration already
+# broken before the swap is not blamed on the rules.
+install_checked() {
+	CONFIG_WAS_VALID=false
+	nginx -t -q >/dev/null 2>&1 && CONFIG_WAS_VALID=true
+	install_dir "$1" || return 1
+	if [ "${CONFIG_WAS_VALID}" = true ] && ! NGINX_ERRORS=$(nginx -t -q 2>&1)
+	then
+		rm -rf "${DIR}"
+		if [ -d "${DIR}.old" ]
+		then
+			mv "${DIR}.old" "${DIR}"
+		else
+			mkdir -p "${DIR}"
+			printf '# threat-blocklist: no rule yet.\n' > "${RULES}"
+		fi
+		echo "${NAME}: the nginx configuration does not load with the new rules; previous rules restored."
+		printf '%s\n' "${NGINX_ERRORS}" | head -5
+		return 1
+	fi
+	rm -rf "${DIR}.old"
+	return 0
+}
 
-# ModSecurity looks a relative list name up in the working directory before the
-# rules file's own directory; nginx runs from /, and so does the check below.
 cd /
 mkdir -p "$(dirname "${DIR}")"
 # nginx loads rules.conf for every virtual host: never leave it missing. A run
@@ -169,7 +198,7 @@ then
 	if has_rules "${RULES}"
 	then
 		printf '# THREAT_BLOCKLIST_MODSECURITY_URL is not set: no threat blocklist rule.\n' > "${STAGE}/rules.conf"
-		if install_dir "${STAGE}"
+		if install_checked "${STAGE}"
 		then
 			echo "${NAME}: THREAT_BLOCKLIST_MODSECURITY_URL unset; rules cleared. Should reload."
 			exit 0
@@ -265,19 +294,24 @@ then
 fi
 
 # rules.conf is written here, from the template, never copied from the download.
-printf '# threat-blocklist etag=%s\n' "${ETAG}" > "${STAGE}/rules.conf"
-printf '%s\n' "${TIERS}" | while read -r TIER ID ACTION
-do
-	[ -n "${TIER}" ] || continue
-	if [ "${ACTION}" = pass ]
-	then
-		DISRUPTIVE="pass"; NOTE=" (log only)"
-	else
-		DISRUPTIVE="deny,status:403"; NOTE=""
-	fi
-	printf 'SecRule REMOTE_ADDR "@ipMatchFromFile threat-blocklist-%s.txt" "id:%s,phase:1,%s,log,msg:\047threat blocklist %s%s\047,tag:\047threat-blocklist/%s\047"\n' \
-		"${TIER}" "${ID}" "${DISRUPTIVE}" "${TIER}" "${NOTE}" "${TIER}" >> "${STAGE}/rules.conf"
-done
+# Lists are named by absolute path, so the lookup does not depend on the working
+# directory of whichever nginx process loads them. $1 is the lists' directory.
+render_rules() {
+	printf '# threat-blocklist etag=%s\n' "${ETAG}"
+	printf '%s\n' "${TIERS}" | while read -r TIER ID ACTION
+	do
+		[ -n "${TIER}" ] || continue
+		if [ "${ACTION}" = pass ]
+		then
+			DISRUPTIVE="pass"; NOTE=" (log only)"
+		else
+			DISRUPTIVE="deny,status:403"; NOTE=""
+		fi
+		printf 'SecRule REMOTE_ADDR "@ipMatchFromFile %s/threat-blocklist-%s.txt" "id:%s,phase:1,%s,log,msg:\047threat blocklist %s%s\047,tag:\047threat-blocklist/%s\047"\n' \
+			"$1" "${TIER}" "${ID}" "${DISRUPTIVE}" "${TIER}" "${NOTE}" "${TIER}"
+	done
+}
+render_rules "${DIR}" > "${STAGE}/rules.conf"
 
 for TIER in $(printf '%s\n' "${TIERS}" | awk 'NF { print $1 }')
 do
@@ -296,9 +330,11 @@ do
 	fi
 done
 
-# nginx with ModSecurity is the parser that matters.
+# nginx with ModSecurity is the parser that matters; the candidate points at the
+# staged lists, the installed copy at the live directory.
+render_rules "${STAGE}" > "${DOWNLOADS}/rules.check"
 printf 'load_module modules/ngx_http_modsecurity_module.so;\nevents {}\nhttp { modsecurity on; modsecurity_rules_file %s; }\n' \
-	"${STAGE}/rules.conf" > "${CANDIDATE_CONF}"
+	"${DOWNLOADS}/rules.check" > "${CANDIDATE_CONF}"
 if ! NGINX_ERRORS=$(nginx -t -q -c "${CANDIDATE_CONF}" 2>&1)
 then
 	echo "${NAME}: nginx refuses the downloaded rules; keeping previous rules."
@@ -316,7 +352,7 @@ if has_rules "${RULES}" && ! has_rules "${STAGE}/rules.conf"
 then
 	echo "WARN: ${NAME}: the service sent no tier; every threat blocklist rule is removed."
 fi
-if ! install_dir "${STAGE}"
+if ! install_checked "${STAGE}"
 then
 	echo "${NAME}: could not replace ${DIR}; keeping previous rules."
 	exit 1

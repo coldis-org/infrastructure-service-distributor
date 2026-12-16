@@ -117,6 +117,9 @@ fixture nul "$E1" "SecRuleEngine Off
 SecRuleRemoveById 1-99999999
 "
 printf '\000\n' >> /srv/f/nul/rules
+# Only the byte is wrong: a valid rules file with a NUL after it.
+fixture nulonly "$E1" "$VALID_RULES" "high=${HIGH}\n" "low=${LOW}\n"
+printf '\000\n' >> /srv/f/nulonly/rules
 fixture crrules "$E1" "$(rule high 51402 deny)"$'\r\n' "high=${HIGH}\n"
 fixture crlist "$E1" "$(rule high 51402 deny)
 " "high=${HIGH}\r\n"
@@ -145,6 +148,7 @@ http {
   }
   # A virtual host with its own inline rules, which the http-level rules merge into.
   server { listen 8082; include conf.d/include.d/security-internet.conf;
+    #INLINE
     location / { return 200 "internet\n"; }
   }
   server { listen 8080;
@@ -185,6 +189,7 @@ logged 51402; ok "the deny is logged with its rule id"
 [ "$(as $HIGH /wafoff)" = 200 ]; ok "a location with ModSecurity off is not covered"
 [ "$(as $HIGH / 8082)" = 403 ]; ok "a virtual host with its own inline rules is covered too"
 [ "$(grep -c '^SecRule' "$D/rules.conf")" = 2 ] && ! grep -q 'generated=' "$D/rules.conf"; ok "rules.conf is written from the template, not copied from the download"
+grep -q "@ipMatchFromFile $D/threat-blocklist-high.txt" "$D/rules.conf"; ok "lists are referenced by absolute path, whatever nginx's working directory"
 
 # What counts as a change.
 pull valid
@@ -201,10 +206,19 @@ pull valid
 reload
 [ "$(as $CRIT /)" = 200 ]; ok "a denying tier dropped by the service is no longer enforced"
 
+# A rule id a virtual host already uses fails only the full configuration.
+pull valid; BEFORE=$(snapshot)
+cp /etc/nginx/nginx.conf "${WORK}/nginx.conf.saved"
+sed -i "s|#INLINE|modsecurity_rules 'SecRule ARGS:x \"@streq y\" \"id:51403,phase:1,pass,nolog\"';|" /etc/nginx/nginx.conf
+grep -q "id:51403" /etc/nginx/nginx.conf && nginx -t -q 2>/dev/null; ok "a virtual host with inline rule 51403 loads before the update"
+pull critical
+[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ] && nginx -t -q 2>/dev/null && grep -q "does not load with the new rules" "${WORK}/out"; ok "rules that break the full configuration are rolled back (rc 1)"
+cp "${WORK}/nginx.conf.saved" /etc/nginx/nginx.conf
+
 # Refused updates keep the previous rules and lists.
 pull valid; BEFORE=$(snapshot)
 for c in engineoff ctl idrange url traversal mismatch dupid dupline noetag staleetag private blanket \
-	garbagelist missinglist zerobyte absent nul crrules crlist
+	garbagelist missinglist zerobyte absent nul nulonly crrules crlist
 do
 	pull "$c"
 	[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ]; ok "update '$c' is refused and the previous rules kept"
@@ -228,16 +242,16 @@ START=$(date +%s); run THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_U
 # Transport: https only, token or not; the token is never left on disk.
 run THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
 [ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a plain http URL is refused even without a token"
-run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
+run THREAT_BLOCKLIST_TOKEN=FAKE_test_token THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
 [ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a token with a non-https URL stops the pull"
-run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
-! grep -rqs t0k3n /tmp "${D}"; ok "the token is not left in any file after a pull"
+run THREAT_BLOCKLIST_TOKEN=FAKE_test_token THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
+! grep -rqs FAKE_test_token /tmp "${D}"; ok "the token is not left in any file after a pull"
 run THREAT_BLOCKLIST_TOKEN="$(printf 'abc\ncheck_certificate = off')" THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
 [ $RC = 1 ] && grep -q "THREAT_BLOCKLIST_TOKEN holds characters" "${WORK}/out"; ok "a token that could add wget directives is refused"
-THREAT_BLOCKLIST_TOKEN=s1gn4l THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/slow/m" \
+THREAT_BLOCKLIST_TOKEN=FAKE_signal_token THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/slow/m" \
 	nginx_update_threat_blocklist_modsecurity >"${WORK}/out" 2>&1 &
 sleep 1; kill -TERM $!; wait $!
-! grep -rqs s1gn4l /tmp "${D}"; ok "the token is not left in any file when the pull is killed"
+! grep -rqs FAKE_signal_token /tmp "${D}"; ok "the token is not left in any file when the pull is killed"
 
 # A run killed between the two renames of the swap.
 pull valid; BEFORE=$(snapshot)

@@ -3,7 +3,8 @@ set -eu
 
 # Pulls the ModSecurity form of the threat blocklist: a rules file plus one
 # address list per tier the rules reference, and atomically replaces
-# THREAT_BLOCKLIST_MODSECURITY_DIR (rules.conf and threat-blocklist-<tier>.txt).
+# /etc/modsecurity.d/threat-blocklist (rules.conf and threat-blocklist-<tier>.txt),
+# the directory modsecurity.conf loads; it is fixed, not configurable.
 # Returns 0 when the content changed (caller should reload nginx), 1 otherwise,
 # like nginx_update_threat_blocklist. The image knows no tier: a tier added by
 # the service shows up as one more rule and one more list.
@@ -45,7 +46,6 @@ fi
 # Default parameters.
 DEBUG=${DEBUG:=false}
 THREAT_BLOCKLIST_MODSECURITY_URL=${THREAT_BLOCKLIST_MODSECURITY_URL:=}
-THREAT_BLOCKLIST_MODSECURITY_DIR=${THREAT_BLOCKLIST_MODSECURITY_DIR:=/etc/modsecurity.d/threat-blocklist}
 THREAT_BLOCKLIST_TOKEN=${THREAT_BLOCKLIST_TOKEN:=}
 THREAT_BLOCKLIST_TIMEOUT=${THREAT_BLOCKLIST_TIMEOUT:=10}
 THREAT_BLOCKLIST_TIMEOUT=${THREAT_BLOCKLIST_TIMEOUT%s}
@@ -55,14 +55,7 @@ case "${THREAT_BLOCKLIST_TIMEOUT}" in
 		THREAT_BLOCKLIST_TIMEOUT=10
 		;;
 esac
-DIR="${THREAT_BLOCKLIST_MODSECURITY_DIR%/}"
-# The directory is written into the rules as an absolute list path.
-case "${DIR}" in
-	/*[!A-Za-z0-9._/-]*|[!/]*|'')
-		echo "nginx_update_threat_blocklist_modsecurity: THREAT_BLOCKLIST_MODSECURITY_DIR must be an absolute path of letters, digits and ._/-."
-		exit 1
-		;;
-esac
+DIR=/etc/modsecurity.d/threat-blocklist
 RULES="${DIR}/rules.conf"
 NAME=nginx_update_threat_blocklist_modsecurity
 DEADLINE=$(( $(date +%s) + THREAT_BLOCKLIST_TIMEOUT * 3 ))
@@ -94,7 +87,6 @@ trap - INT TERM
 
 ${DEBUG} && echo "Running '${NAME}'"
 ${DEBUG} && echo "THREAT_BLOCKLIST_MODSECURITY_URL=${THREAT_BLOCKLIST_MODSECURITY_URL}"
-${DEBUG} && echo "THREAT_BLOCKLIST_MODSECURITY_DIR=${DIR}"
 
 # Whether a file holds a SecRule line.
 has_rules() {
@@ -347,6 +339,18 @@ then
 	${DEBUG} && echo "Threat blocklist rules unchanged; not reloading."
 	exit 1
 fi
+
+# A 514xx id already used by another rule (a virtual host's inline rules, for
+# one) would break the full configuration; refuse it before the swap.
+for ID in $(printf '%s\n' "${TIERS}" | awk 'NF { print $2 }')
+do
+	if grep -rqsE --exclude='*.err' "id:[\"']?${ID}([^0-9]|$)" /etc/nginx \
+		|| grep -rqsE --exclude-dir='threat-blocklist*' "id:[\"']?${ID}([^0-9]|$)" /etc/modsecurity.d
+	then
+		echo "${NAME}: rule id ${ID} is already used in the nginx or ModSecurity configuration; keeping previous rules."
+		exit 1
+	fi
+done
 
 if has_rules "${RULES}" && ! has_rules "${STAGE}/rules.conf"
 then

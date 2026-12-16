@@ -206,11 +206,18 @@ pull valid
 reload
 [ "$(as $CRIT /)" = 200 ]; ok "a denying tier dropped by the service is no longer enforced"
 
-# A rule id a virtual host already uses fails only the full configuration.
+# A rule id a virtual host already uses is refused before the swap.
 pull valid; BEFORE=$(snapshot)
 cp /etc/nginx/nginx.conf "${WORK}/nginx.conf.saved"
 sed -i "s|#INLINE|modsecurity_rules 'SecRule ARGS:x \"@streq y\" \"id:51403,phase:1,pass,nolog\"';|" /etc/nginx/nginx.conf
 grep -q "id:51403" /etc/nginx/nginx.conf && nginx -t -q 2>/dev/null; ok "a virtual host with inline rule 51403 loads before the update"
+pull critical
+[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ] && grep -q "rule id 51403 is already used" "${WORK}/out"; ok "a rule id already used in the nginx configuration is refused before the swap"
+# The same clash from a rules file outside the scanned directories: the full check rolls back.
+cp "${WORK}/nginx.conf.saved" /etc/nginx/nginx.conf
+printf 'SecRule ARGS:x "@streq y" "id:51403,phase:1,pass,nolog"\n' > "${WORK}/clash.conf"
+sed -i "s|#INLINE|modsecurity_rules_file ${WORK}/clash.conf;|" /etc/nginx/nginx.conf
+nginx -t -q 2>/dev/null; ok "a virtual host loading rule 51403 from an outside file loads before the update"
 pull critical
 [ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ] && nginx -t -q 2>/dev/null && grep -q "does not load with the new rules" "${WORK}/out"; ok "rules that break the full configuration are rolled back (rc 1)"
 cp "${WORK}/nginx.conf.saved" /etc/nginx/nginx.conf

@@ -13,8 +13,6 @@
 # The container's nginx.conf is replaced with a minimal one. No network needed.
 # Exits non-zero when any test fails.
 
-# Variables used only inside the strings check evaluates look unused to shellcheck.
-# shellcheck disable=SC2034
 set -u
 command -v nginx_update_threat_blocklist_modsecurity >/dev/null \
 	|| { echo "nginx_update_threat_blocklist_modsecurity is not installed in this image"; exit 2; }
@@ -119,68 +117,73 @@ EOF
 nginx -t -q && nginx || { echo "test nginx failed to start"; exit 2; }
 
 pass=0; fail=0
-check() { if eval "$2"; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; cat /tmp/out; fi; }
+# Records the exit status of the command just before it.
+ok() { local status=$?; if [ ${status} -eq 0 ]; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; cat /tmp/out; fi; }
 pull() { THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/$1/m" nginx_update_threat_blocklist_modsecurity >/tmp/out 2>&1; RC=$?; }
 run() { env "$@" nginx_update_threat_blocklist_modsecurity >/tmp/out 2>&1; RC=$?; }
 reload() { nginx -s reload && sleep 1; }
 as() { wget -q -O /dev/null -S --header "X-Forwarded-For: $1" "http://127.0.0.1:8080$2" 2>&1 | awk '/HTTP\//{print $2}' | tail -1; }
 snapshot() { (cd "$D" && for f in *; do printf '== %s\n' "$f"; cat "$f"; done) 2>/dev/null; }
 
-check "the image ships an empty rules file that nginx loads"                         '[ -f "$D/rules.conf" ] && ! grep -q SecRule "$D/rules.conf"'
+[ -f "$D/rules.conf" ] && ! grep -q SecRule "$D/rules.conf"; ok "the image ships an empty rules file that nginx loads"
 
 # A valid update, enforced on public and intranet locations.
 pull valid
-check "a valid rules file and its lists are written (rc 0)"                          '[ $RC = 0 ] && [ -f "$D/threat-blocklist-high.txt" ] && [ -f "$D/threat-blocklist-low.txt" ]'
-check "nginx -t accepts the installed rules"                                         'nginx -t -q 2>/dev/null'
+[ $RC = 0 ] && [ -f "$D/threat-blocklist-high.txt" ] && [ -f "$D/threat-blocklist-low.txt" ]; ok "a valid rules file and its lists are written (rc 0)"
+nginx -t -q 2>/dev/null; ok "nginx -t accepts the installed rules"
 reload
-check "a denied tier gets 403 on a public location"                                  '[ "$(as $HIGH /)" = 403 ]'
-check "a denied tier gets 403 on an intranet location that allows its address"       '[ "$(as $HIGH /intranet)" = 403 ]'
-check "an IPv6 CIDR is loaded from the list"                                         'grep -q "2001:db8::/32" "$D/threat-blocklist-high.txt"'
-check "a log-only tier passes"                                                       '[ "$(as $LOW /)" = 200 ]'
-check "a log-only match is logged with its rule id and tag"                          'grep -q "id \"51400\"" /tmp/error.log && grep -q "threat-blocklist/low" /tmp/error.log'
-check "the deny is logged with its rule id"                                          'grep -q "id \"51402\"" /tmp/error.log'
-check "an address in no list passes"                                                 '[ "$(as $OTHER /)" = 200 ]'
-check "a location with ModSecurity off is not covered"                               '[ "$(as $HIGH /wafoff)" = 200 ]'
+[ "$(as $HIGH /)" = 403 ]; ok "a denied tier gets 403 on a public location"
+[ "$(as $HIGH /intranet)" = 403 ]; ok "a denied tier gets 403 on an intranet location that allows its address"
+grep -q "2001:db8::/32" "$D/threat-blocklist-high.txt"; ok "an IPv6 CIDR is loaded from the list"
+[ "$(as $LOW /)" = 200 ]; ok "a log-only tier passes"
+grep -q "id \"51400\"" /tmp/error.log && grep -q "threat-blocklist/low" /tmp/error.log; ok "a log-only match is logged with its rule id and tag"
+grep -q "id \"51402\"" /tmp/error.log; ok "the deny is logged with its rule id"
+[ "$(as $OTHER /)" = 200 ]; ok "an address in no list passes"
+[ "$(as $HIGH /wafoff)" = 200 ]; ok "a location with ModSecurity off is not covered"
 
 # What counts as a change.
-pull valid;     check "an unchanged update does not ask for a reload (rc 1)"         '[ $RC = 1 ]'
-pull restamped; check "a new generation comment alone does not reload"               '[ $RC = 1 ]'
+pull valid
+[ $RC = 1 ]; ok "an unchanged update does not ask for a reload (rc 1)"
+pull restamped
+[ $RC = 1 ]; ok "a new generation comment alone does not reload"
 
 # A tier the image never heard of.
 pull critical
-check "a new tier is installed without an image change"                              '[ $RC = 0 ] && [ -f "$D/threat-blocklist-critical.txt" ] && [ ! -e "$D/threat-blocklist-low.txt" ]'
+[ $RC = 0 ] && [ -f "$D/threat-blocklist-critical.txt" ] && [ ! -e "$D/threat-blocklist-low.txt" ]; ok "a new tier is installed without an image change"
 reload
-check "the new tier is enforced"                                                     '[ "$(as $CRIT /)" = 403 ] && grep -q "id \"51403\"" /tmp/error.log'
-check "a tier dropped by the service is no longer enforced"                          '[ "$(as $LOW /)" = 200 ]'
+[ "$(as $CRIT /)" = 403 ] && grep -q "id \"51403\"" /tmp/error.log; ok "the new tier is enforced"
+[ "$(as $LOW /)" = 200 ]; ok "a tier dropped by the service is no longer enforced"
 
 # Refused updates keep the previous rules and lists.
 pull valid; BEFORE=$(snapshot)
 for c in engineoff ctl idrange url traversal mismatch dupid dupline noetag staleetag private blanket \
 	garbagelist missinglist zerobyte absent
 do
-	pull "$c"; check "update '$c' is refused and the previous rules kept" '[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ]'
+	pull "$c"
+	[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ]; ok "update '$c' is refused and the previous rules kept"
 done
-check "no staging directory is left behind"                                          '! ls -d ${D}.new.* ${D}.old 2>/dev/null | grep -q .'
+LEFT=$(find "$(dirname "$D")" -maxdepth 1 \( -name "$(basename "$D").new.*" -o -name "$(basename "$D").old" \) | wc -l)
+[ "$LEFT" = 0 ]; ok "no staging directory is left behind"
 
 # Empty forms.
 pull emptytier
-check "a referenced tier with an empty list is accepted"                             '[ $RC = 0 ] && nginx -t -q 2>/dev/null'
+[ $RC = 0 ] && nginx -t -q 2>/dev/null; ok "a referenced tier with an empty list is accepted"
 pull none
-check "rules with no tier are accepted and clear the rules"                          '[ $RC = 0 ] && ! grep -q SecRule "$D/rules.conf"'
+[ $RC = 0 ] && ! grep -q SecRule "$D/rules.conf"; ok "rules with no tier are accepted and clear the rules"
 reload
-check "with no rule, a formerly denied address passes"                               '[ "$(as $HIGH /)" = 200 ]'
+[ "$(as $HIGH /)" = 200 ]; ok "with no rule, a formerly denied address passes"
 
 # The token: https only.
 run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
-check "a token with a non-https URL stops the pull"                                  '[ $RC = 1 ] && grep -q "not https" /tmp/out && ! grep -rq t0k3n /tmp/wget* 2>/dev/null'
+[ $RC = 1 ] && grep -q "not https" /tmp/out && ! grep -rq t0k3n /tmp/wget* 2>/dev/null; ok "a token with a non-https URL stops the pull"
 
 # Switched off.
 pull valid
 run THREAT_BLOCKLIST_MODSECURITY_URL=
-check "clearing the URL clears the rules (rc 0)"                                     '[ $RC = 0 ] && ! grep -q SecRule "$D/rules.conf"'
+[ $RC = 0 ] && ! grep -q SecRule "$D/rules.conf"; ok "clearing the URL clears the rules (rc 0)"
 run THREAT_BLOCKLIST_MODSECURITY_URL=
-check "an unset URL with no rules does nothing (rc 1)"                               '[ $RC = 1 ]'
-check "nginx still loads after the clear"                                            'nginx -t -q 2>/dev/null'
+[ $RC = 1 ]; ok "an unset URL with no rules does nothing (rc 1)"
+nginx -t -q 2>/dev/null; ok "nginx still loads after the clear"
 
 echo "passed=${pass} failed=${fail}"
 [ "${fail}" -eq 0 ]

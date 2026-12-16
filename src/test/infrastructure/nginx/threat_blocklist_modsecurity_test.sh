@@ -140,6 +140,7 @@ http {
   server { listen 127.0.0.1:8443 ssl; modsecurity off; root /srv/f;
     ssl_certificate WORK_DIR/tls/srv.crt; ssl_certificate_key WORK_DIR/tls/srv.key;
     location ~ ^/slow/m/ { limit_rate 1; rewrite ^/slow/m/(.*)$ /slow/$1 break; }
+    location ~ ^/down/m { return 503; }
     location ~ ^/(?<c>[^/]+)/m$ { try_files /$c/rules =404; }
     location ~ ^/(?<c>[^/]+)/m/(?<t>[^/]+)$ { try_files /$c/$t =404; }
   }
@@ -230,6 +231,12 @@ do
 	pull "$c"
 	[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ]; ok "update '$c' is refused and the previous rules kept"
 done
+# The service is down: nothing listening, or answering 503.
+run THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8444/valid/m"
+[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ] && grep -q "failed; keeping previous rules" "${WORK}/out"; ok "a refused connection keeps the previous rules (rc 1)"
+pull down
+[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ] && grep -q "failed; keeping previous rules" "${WORK}/out"; ok "a 503 from the service keeps the previous rules (rc 1)"
+nginx -t -q 2>/dev/null && [ "$(as $HIGH /)" = 403 ]; ok "with the service down, nginx still loads and the previous rules still deny"
 LEFT=$(find "$(dirname "$D")" -maxdepth 1 \( -name "$(basename "$D").new.*" -o -name "$(basename "$D").old" \) | wc -l)
 [ "$LEFT" = 0 ]; ok "no staging directory is left behind"
 

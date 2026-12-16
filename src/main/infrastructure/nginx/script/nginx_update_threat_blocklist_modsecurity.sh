@@ -26,7 +26,9 @@ set -eu
 #     nginx_threat_blocklist_check --plain.
 # A deny is logged at error level; a log-only (pass) match at info, so it shows
 # only with LOG_LEVEL=info.
-# Any failure keeps the previous rules and lists. The candidate is parsed by
+# Any failure keeps the previous rules and lists (since boot: the directory is
+# not on a volume, so a restart while the service is down blocks nothing until
+# the first successful pull). The candidate is parsed by
 # nginx (with ModSecurity) before it goes live. The whole pull (rules and every
 # list) is bounded by three times THREAT_BLOCKLIST_TIMEOUT, as it runs under
 # nginx_update_all_config's lock.
@@ -39,6 +41,9 @@ set -eu
 # scheduler (Consul/Vault values) and read on every run, so a value that changes
 # (the service's address after a redeploy) applies without a restart.
 # threat-blocklist.env is optional and holds only this updater's settings.
+# Read without -eu: the files hold the whole job's values (a secret with a `$`
+# must not stop this updater).
+set +eu
 for ENV_FILE in /local/application.env /local/threat-blocklist.env
 do
   if [ -f "$ENV_FILE" ]; then
@@ -46,6 +51,7 @@ do
     . "$ENV_FILE"
   fi
 done
+set -eu
 
 # Default parameters.
 DEBUG=${DEBUG:=false}

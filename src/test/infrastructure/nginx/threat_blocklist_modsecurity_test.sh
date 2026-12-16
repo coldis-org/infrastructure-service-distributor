@@ -260,8 +260,9 @@ run THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
 [ $RC = 0 ] && [ -f "$D/threat-blocklist-high.txt" ]; ok "a plain http URL is pulled"
 run THREAT_BLOCKLIST_MODSECURITY_URL="ftp://127.0.0.1/valid/m"
 [ $RC = 1 ] && grep -q "not http or https" "${WORK}/out"; ok "a scheme other than http or https is refused"
+pull none
 run THREAT_BLOCKLIST_TOKEN=FAKE_test_token THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
-! grep -rqs FAKE_test_token /tmp "${D}"; ok "the token is not left in any file after a pull"
+[ $RC = 0 ] && ! grep -rqs FAKE_test_token /tmp "${D}"; ok "the token is not left in any file after a pull"
 run THREAT_BLOCKLIST_TOKEN="$(printf 'abc\ncheck_certificate = off')" THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
 [ $RC = 1 ] && grep -q "THREAT_BLOCKLIST_TOKEN holds characters" "${WORK}/out"; ok "a token that could add wget directives is refused"
 THREAT_BLOCKLIST_TOKEN=FAKE_signal_token THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/slow/m" \
@@ -289,7 +290,13 @@ run
 printf 'THREAT_BLOCKLIST_MODSECURITY_URL=http://127.0.0.1:8081/critical/m\n' > /local/threat-blocklist.env
 run
 [ $RC = 0 ] && [ -f "$D/threat-blocklist-critical.txt" ]; ok "a new address in the file applies on the next run, without a restart"
-rm -f /local/threat-blocklist.env
+# A job value the updater does not use, with a `$` in it, must not stop it.
+pull none
+printf 'OTHER_SECRET=pa$sword\n' > /local/application.env
+printf 'THREAT_BLOCKLIST_MODSECURITY_URL=http://127.0.0.1:8081/valid/m\n' > /local/threat-blocklist.env
+run
+[ $RC = 0 ] && [ -f "$D/threat-blocklist-high.txt" ]; ok "a \$ in another value of application.env does not stop the update"
+rm -f /local/threat-blocklist.env /local/application.env
 
 # Switched off.
 pull valid

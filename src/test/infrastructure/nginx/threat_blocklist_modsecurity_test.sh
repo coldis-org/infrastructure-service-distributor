@@ -256,8 +256,10 @@ sleep 1; kill -TERM $!; wait $!
 # A run killed between the two renames of the swap.
 pull valid; BEFORE=$(snapshot)
 mv "$D" "$D.old"
-pull valid
-[ -d "$D" ] && [ ! -e "$D.old" ] && [ "$(snapshot)" = "$BEFORE" ] && nginx -t -q 2>/dev/null; ok "a directory left only as .old is restored on the next run"
+# A refused pull: only the restore can bring the previous rules back.
+pull absent
+[ -d "$D" ] && [ ! -e "$D.old" ] && [ "$(snapshot)" = "$BEFORE" ] && nginx -t -q 2>/dev/null \
+	&& grep -q "was missing; restored the previous rules" "${WORK}/out"; ok "a directory left only as .old is restored on the next run"
 rm -rf "$D" "$D.old"
 run THREAT_BLOCKLIST_MODSECURITY_URL=
 [ -f "$D/rules.conf" ] && ! grep -q SecRule "$D/rules.conf" && nginx -t -q 2>/dev/null; ok "a missing rules directory is recreated empty, so nginx still loads"

@@ -5,7 +5,7 @@
 # ModSecurity configuration it installs (CRS included), with a throwaway nginx
 # serving the rules and lists, and a test server whose client address comes
 # from X-Forwarded-For (realip), as behind a CDN. The lists are served over TLS
-# signed by a throwaway CA, since the updater only pulls over https:
+# signed by a throwaway CA, and over plain http:
 #
 #   docker build -t distributor-nginx-test src/main/infrastructure/nginx
 #   docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
@@ -146,6 +146,7 @@ http {
   }
   server { listen 127.0.0.1:8081; modsecurity off; root /srv/f;
     location ~ ^/(?<c>[^/]+)/m$ { try_files /$c/rules =404; }
+    location ~ ^/(?<c>[^/]+)/m/(?<t>[^/]+)$ { try_files /$c/$t =404; }
   }
   # A virtual host with its own inline rules, which the http-level rules merge into.
   server { listen 8082; include conf.d/include.d/security-internet.conf;
@@ -253,11 +254,12 @@ pull valid; BEFORE=$(snapshot)
 START=$(date +%s); run THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/slow/m"; ELAPSED=$(( $(date +%s) - START ))
 [ $RC = 1 ] && [ $ELAPSED -le 8 ] && [ "$(snapshot)" = "$BEFORE" ]; ok "trickling lists are cut off by one deadline for the whole pull"
 
-# Transport: https only, token or not; the token is never left on disk.
+# Transport: http or https, nothing else; the token is never left on disk.
+pull none
 run THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
-[ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a plain http URL is refused even without a token"
-run THREAT_BLOCKLIST_TOKEN=FAKE_test_token THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
-[ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a token with a non-https URL stops the pull"
+[ $RC = 0 ] && [ -f "$D/threat-blocklist-high.txt" ]; ok "a plain http URL is pulled"
+run THREAT_BLOCKLIST_MODSECURITY_URL="ftp://127.0.0.1/valid/m"
+[ $RC = 1 ] && grep -q "not http or https" "${WORK}/out"; ok "a scheme other than http or https is refused"
 run THREAT_BLOCKLIST_TOKEN=FAKE_test_token THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
 ! grep -rqs FAKE_test_token /tmp "${D}"; ok "the token is not left in any file after a pull"
 run THREAT_BLOCKLIST_TOKEN="$(printf 'abc\ncheck_certificate = off')" THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
@@ -277,6 +279,17 @@ pull absent
 rm -rf "$D" "$D.old"
 run THREAT_BLOCKLIST_MODSECURITY_URL=
 [ -f "$D/rules.conf" ] && ! grep -q SecRule "$D/rules.conf" && nginx -t -q 2>/dev/null; ok "a missing rules directory is recreated empty, so nginx still loads"
+
+# The address from the scheduler-rendered file, read again on every run.
+pull none
+mkdir -p /local
+printf 'THREAT_BLOCKLIST_MODSECURITY_URL=http://127.0.0.1:8081/valid/m\n' > /local/threat-blocklist.env
+run
+[ $RC = 0 ] && [ -f "$D/threat-blocklist-high.txt" ]; ok "the URL is read from /local/threat-blocklist.env"
+printf 'THREAT_BLOCKLIST_MODSECURITY_URL=http://127.0.0.1:8081/critical/m\n' > /local/threat-blocklist.env
+run
+[ $RC = 0 ] && [ -f "$D/threat-blocklist-critical.txt" ]; ok "a new address in the file applies on the next run, without a restart"
+rm -f /local/threat-blocklist.env
 
 # Switched off.
 pull valid

@@ -138,7 +138,7 @@ Run it on any change to the `pg` image, and record the result the same way.
   servers). `nginx_update_threat_blocklist_modsecurity` (`THREAT_BLOCKLIST_MODSECURITY_URL`) installs
   rules in `/etc/modsecurity.d/threat-blocklist`, loaded at http level, so they apply to every
   location where ModSecurity is on, intranet `allow` lists included, and to none where it is off or
-  in `DetectionOnly`. Rule ids 514xx are reserved for it. It pulls over https only and writes
+  in `DetectionOnly`. Rule ids 514xx are reserved for it. It pulls over http or https and writes
   `rules.conf` from its own template (only tier, id and action come from the service). A log-only
   tier is logged at `info`, so it shows only with `LOG_LEVEL=info`.
 - **`security-internet.conf` lets 4xx responses through without the CRS response-body leak

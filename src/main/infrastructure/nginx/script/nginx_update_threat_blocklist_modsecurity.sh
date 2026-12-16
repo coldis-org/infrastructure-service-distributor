@@ -9,7 +9,7 @@ set -eu
 # like nginx_update_threat_blocklist. The image knows no tier: a tier added by
 # the service shows up as one more rule and one more list.
 #
-# Contract with the service (THREAT_BLOCKLIST_MODSECURITY_URL, https only,
+# Contract with the service (THREAT_BLOCKLIST_MODSECURITY_URL, http or https,
 # default path /blocklist/modsecurity; each list is <url>/<tier>):
 #   - every file is printable ASCII lines (no carriage return, no NUL) and
 #     starts with `# threat-blocklist etag=<64 hex>`; the lists must carry the
@@ -35,13 +35,17 @@ set -eu
 # carry credentials; the token is THREAT_BLOCKLIST_TOKEN.
 # Clearing the URL clears the rules (one reload).
 
-# Update environment variables.
-ENV_FILE="/local/application.env"
-if [ -f "$ENV_FILE" ]; then
-  # Rendered at runtime by the scheduler (Consul/Vault values); nothing to follow.
-  # shellcheck source=/dev/null
-  . "$ENV_FILE"
-fi
+# Update environment variables. Both files are rendered at runtime by the
+# scheduler (Consul/Vault values) and read on every run, so a value that changes
+# (the service's address after a redeploy) applies without a restart.
+# threat-blocklist.env is optional and holds only this updater's settings.
+for ENV_FILE in /local/application.env /local/threat-blocklist.env
+do
+  if [ -f "$ENV_FILE" ]; then
+    # shellcheck source=/dev/null
+    . "$ENV_FILE"
+  fi
+done
 
 # Default parameters.
 DEBUG=${DEBUG:=false}
@@ -206,12 +210,12 @@ case "${URL#*://}" in
 	*) URL="${URL}/blocklist/modsecurity" ;;
 esac
 
-# The rules shape the WAF of every virtual host: they are only taken over https,
-# token or not.
+# http (services reached directly on the internal network) or https; no other
+# scheme wget would follow (ftp, file).
 case "${URL}" in
-	https://*) ;;
+	http://*|https://*) ;;
 	*)
-		echo "${NAME}: ${URL} is not https; keeping previous rules."
+		echo "${NAME}: ${URL} is not http or https; keeping previous rules."
 		exit 1
 		;;
 esac

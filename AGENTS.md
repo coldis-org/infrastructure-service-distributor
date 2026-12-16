@@ -44,8 +44,21 @@ docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:r
   coldis/infrastructure-service-distributor-nginx:<tag> /test/threat_blocklist_test.sh
 ```
 
-Run it on any change to `nginx_update_threat_blocklist` or the `threat-blocklist*` files, and record
-the result in the local check (`tests=<passed>/<run>`).
+Run it on any change to `nginx_update_threat_blocklist`, `nginx_threat_blocklist_check` or the
+`threat-blocklist*` files, and record the result in the local check (`tests=<passed>/<run>`).
+
+The ModSecurity threat-blocklist test runs the same way (no network), against
+`nginx_update_threat_blocklist_modsecurity`, the image's ModSecurity configuration and CRS: rules
+and per-tier lists pulled, refused updates, deny and log-only tiers, an intranet location, a
+location with ModSecurity off:
+
+```bash
+docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
+  coldis/infrastructure-service-distributor-nginx:<tag> /test/threat_blocklist_modsecurity_test.sh
+```
+
+Run it on any change to `nginx_update_threat_blocklist_modsecurity`, `nginx_threat_blocklist_check`,
+`http.d/modsecurity.conf` or `config/modsecurity`, and record the result the same way.
 
 The response leak test runs the same way (no network), against the image's ModSecurity
 configuration, CRS rules and `security-internet.conf` / `security-intranet.conf`:
@@ -120,6 +133,13 @@ Run it on any change to the `pg` image, and record the result the same way.
   only where the file is included: `include.d/ssl.conf` at server level covers the whole virtual
   host, `ssl-proxy-preserve.conf` in a location only that location. A TLS virtual host that
   includes neither keeps 0-RTT for every method.
+- **Two threat-blocklist paths.** `nginx_update_threat_blocklist` (`THREAT_BLOCKLIST_URL`) feeds the
+  `geo` list, enforced only where `include.d/threat-blocklist.conf` is included (the default
+  servers). `nginx_update_threat_blocklist_modsecurity` (`THREAT_BLOCKLIST_MODSECURITY_URL`) installs
+  rules in `/etc/modsecurity.d/threat-blocklist`, loaded at http level, so they apply to every
+  location where ModSecurity is on, intranet `allow` lists included, and to none where it is off or
+  in `DetectionOnly`. Rule ids 514xx are reserved for it. A log-only tier is logged at `info`, so it
+  shows only with `LOG_LEVEL=info`.
 - **`security-internet.conf` lets 4xx responses through without the CRS response-body leak
   checks** (rule 50220 removes the rules tagged `attack-disclosure` when the status is 4xx); 5xx
   and 2xx keep them, and `security-intranet.conf` scans every status. A virtual host undoes it

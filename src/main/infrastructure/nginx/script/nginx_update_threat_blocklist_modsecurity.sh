@@ -1,4 +1,5 @@
 #!/bin/sh
+set -eu
 
 # Pulls the ModSecurity form of the threat blocklist: a rules file plus one
 # address list per tier the rules reference, and atomically replaces
@@ -7,26 +8,30 @@
 # like nginx_update_threat_blocklist. The image knows no tier: a tier added by
 # the service shows up as one more rule and one more list.
 #
-# Contract with the service (THREAT_BLOCKLIST_MODSECURITY_URL, default path
-# /blocklist/modsecurity; each list is <url>/<tier>):
-#   - every file starts with `# threat-blocklist etag=<64 hex>`; the lists must
-#     carry the rules file's etag, so rules and lists come from one render;
+# Contract with the service (THREAT_BLOCKLIST_MODSECURITY_URL, https only,
+# default path /blocklist/modsecurity; each list is <url>/<tier>):
+#   - every file is printable ASCII lines (no carriage return, no NUL) and
+#     starts with `# threat-blocklist etag=<64 hex>`; the lists must carry the
+#     rules file's etag, so rules and lists come from one render;
 #   - the rules file holds comments and only lines of the form
 #       SecRule REMOTE_ADDR "@ipMatchFromFile threat-blocklist-<tier>.txt"
 #         "id:<514xx>,phase:1,<deny,status:403|pass>,log,
 #          msg:'threat blocklist <tier>[ (log only)]',tag:'threat-blocklist/<tier>'"
 #     (one line), <tier> lower-case letters, ids and tiers unique. Anything
-#     else (another operator, action, variable, path or a URL) refuses the
-#     whole update, as the rules are WAF configuration taken from the network;
+#     else refuses the whole update. The downloaded rules are never installed:
+#     only tier, id and action are taken from them, and rules.conf is written
+#     here from a fixed template, so no other directive can reach ModSecurity;
 #   - a list holds one `<address>[/<prefix>]` per line, checked by
 #     nginx_threat_blocklist_check --plain.
 # A deny is logged at error level; a log-only (pass) match at info, so it shows
 # only with LOG_LEVEL=info.
 # Any failure keeps the previous rules and lists. The candidate is parsed by
-# nginx (with ModSecurity) before it goes live.
+# nginx (with ModSecurity) before it goes live. The whole pull (rules and every
+# list) is bounded by three times THREAT_BLOCKLIST_TIMEOUT, as it runs under
+# nginx_update_all_config's lock.
 #
 # THREAT_BLOCKLIST_MODSECURITY_URL is logged when a pull fails: it must not
-# carry credentials; the token is THREAT_BLOCKLIST_TOKEN, sent over https only.
+# carry credentials; the token is THREAT_BLOCKLIST_TOKEN.
 # Clearing the URL clears the rules (one reload).
 
 # Update environment variables.
@@ -53,10 +58,11 @@ esac
 DIR="${THREAT_BLOCKLIST_MODSECURITY_DIR%/}"
 RULES="${DIR}/rules.conf"
 NAME=nginx_update_threat_blocklist_modsecurity
+DEADLINE=$(( $(date +%s) + THREAT_BLOCKLIST_TIMEOUT * 3 ))
 
 # For each argument.
 while :; do
-	case ${1} in
+	case ${1:-} in
 
 		# Debug argument.
 		--debug)
@@ -76,9 +82,6 @@ while :; do
 	shift
 done
 
-# Using unavailable variables should fail the script.
-set -o nounset
-
 # Enables interruption signal handling.
 trap - INT TERM
 
@@ -86,9 +89,9 @@ ${DEBUG} && echo "Running '${NAME}'"
 ${DEBUG} && echo "THREAT_BLOCKLIST_MODSECURITY_URL=${THREAT_BLOCKLIST_MODSECURITY_URL}"
 ${DEBUG} && echo "THREAT_BLOCKLIST_MODSECURITY_DIR=${DIR}"
 
-# Rule lines of a rules file.
-rule_lines() {
-	grep -vE '^[[:space:]]*(#|$)' "$1" 2>/dev/null | tr -d '\r'
+# Whether a file holds a SecRule line.
+has_rules() {
+	[ -f "$1" ] && grep -aq '^SecRule' "$1"
 }
 # Non-comment content of every file of a directory, file by file, for the
 # change check (generation comments alone must not reload nginx).
@@ -97,13 +100,17 @@ content() {
 	do
 		[ -f "${FILE}" ] || continue
 		printf '== %s\n' "${FILE##*/}"
-		grep -vE '^[[:space:]]*(#|$)' "${FILE}" | tr -d '\r' \
-			| sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+		grep -avE '^[[:space:]]*(#|$)' "${FILE}" \
+			| sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true
 	done
+}
+# Whether a file is only printable ASCII, tabs and newlines (no NUL, no CR).
+printable() {
+	[ "$(LC_ALL=C tr -d '\t\n\040-\176' < "$1" | wc -c)" -eq 0 ]
 }
 # The etag of a file's first line, or nothing.
 etag_of() {
-	head -n 1 "$1" | tr -d '\r' | sed -n 's/^# threat-blocklist etag=\([0-9a-f]\{64\}\)\([[:space:]].*\)\{0,1\}$/\1/p'
+	head -n 1 "$1" | sed -n 's/^# threat-blocklist etag=\([0-9a-f]\{64\}\)\([[:space:]].*\)\{0,1\}$/\1/p'
 }
 # Replaces the live directory with a staged one.
 install_dir() {
@@ -114,7 +121,10 @@ install_dir() {
 	fi
 	if ! mv "$1" "${DIR}"
 	then
-		[ -d "${DIR}.old" ] && mv "${DIR}.old" "${DIR}"
+		if [ -d "${DIR}.old" ]
+		then
+			mv "${DIR}.old" "${DIR}"
+		fi
 		return 1
 	fi
 	rm -rf "${DIR}.old"
@@ -124,21 +134,22 @@ install_dir() {
 
 # ModSecurity looks a relative list name up in the working directory before the
 # rules file's own directory; nginx runs from /, and so does the check below.
-cd / || exit 1
-PARENT=$(dirname "${DIR}")
-mkdir -p "${PARENT}" || exit 1
+cd /
+mkdir -p "$(dirname "${DIR}")"
 # Staged beside the live directory, so the swap is a rename on one filesystem.
-STAGE=$(mktemp -d "${DIR}.new.XXXXXX") || exit 1
+STAGE=$(mktemp -d "${DIR}.new.XXXXXX")
+DOWNLOADS=$(mktemp -d)
 WGET_CONFIG=$(mktemp)
 CANDIDATE_CONF=$(mktemp)
-trap 'rm -rf "${STAGE}" "${WGET_CONFIG}" "${CANDIDATE_CONF}"' EXIT
+trap 'rm -rf "${STAGE}" "${DOWNLOADS}" "${WGET_CONFIG}" "${CANDIDATE_CONF}"' EXIT
 chmod 755 "${STAGE}"
+chmod 600 "${WGET_CONFIG}"
 
 # Not configured, or switched off: no pull, and no rule either.
 if [ -z "${THREAT_BLOCKLIST_MODSECURITY_URL}" ]
 then
 	${DEBUG} && echo "THREAT_BLOCKLIST_MODSECURITY_URL not set; skipping pull."
-	if [ -n "$(rule_lines "${RULES}")" ]
+	if has_rules "${RULES}"
 	then
 		printf '# THREAT_BLOCKLIST_MODSECURITY_URL is not set: no threat blocklist rule.\n' > "${STAGE}/rules.conf"
 		if install_dir "${STAGE}"
@@ -157,71 +168,97 @@ case "${URL#*://}" in
 	*) URL="${URL}/blocklist/modsecurity" ;;
 esac
 
-# The token is a credential: it is only ever sent over https.
+# The rules shape the WAF of every virtual host: they are only taken over https,
+# token or not.
+case "${URL}" in
+	https://*) ;;
+	*)
+		echo "${NAME}: ${URL} is not https; keeping previous rules."
+		exit 1
+		;;
+esac
 if [ -n "${THREAT_BLOCKLIST_TOKEN}" ]
 then
-	case "${URL}" in
-		https://*) ;;
-		*)
-			echo "${NAME}: THREAT_BLOCKLIST_TOKEN is set but ${URL} is not https; not sending it. Keeping previous rules."
-			exit 1
-			;;
-	esac
 	# Through a wgetrc readable only by this user, not argv.
-	chmod 600 "${WGET_CONFIG}"
 	printf 'header = Authorization: Bearer %s\n' "${THREAT_BLOCKLIST_TOKEN}" > "${WGET_CONFIG}"
 fi
 
-# Downloads $1 into $2; redirects are not followed (they would carry the token).
+# Downloads $1 into $2 within what is left of the deadline, and refuses any
+# byte outside printable ASCII lines. Redirects are not followed (they would
+# carry the token).
 fetch() {
-	WGETRC="${WGET_CONFIG}" timeout "$((THREAT_BLOCKLIST_TIMEOUT * 3))" \
+	LEFT=$(( DEADLINE - $(date +%s) ))
+	if [ "${LEFT}" -le 0 ]
+	then
+		echo "${NAME}: out of time before ${1}; keeping previous rules."
+		return 1
+	fi
+	if ! WGETRC="${WGET_CONFIG}" timeout "${LEFT}" \
 		wget -q -O "$2" --timeout="${THREAT_BLOCKLIST_TIMEOUT}" --tries=1 --max-redirect=0 "$1"
+	then
+		echo "${NAME}: pull of ${1} failed; keeping previous rules."
+		return 1
+	fi
+	if ! printable "$2"
+	then
+		echo "${NAME}: ${1} holds bytes other than printable ASCII lines; keeping previous rules."
+		return 1
+	fi
 }
 
-if ! fetch "${URL}" "${STAGE}/rules.conf"
-then
-	echo "${NAME}: pull of ${URL} failed; keeping previous rules."
-	exit 1
-fi
-ETAG=$(etag_of "${STAGE}/rules.conf")
+fetch "${URL}" "${DOWNLOADS}/rules" || exit 1
+ETAG=$(etag_of "${DOWNLOADS}/rules")
 if [ -z "${ETAG}" ]
 then
 	echo "${NAME}: rules from ${URL} do not start with '# threat-blocklist etag=<hex>'; keeping previous rules."
 	exit 1
 fi
 
-# Every rule line must be exactly one of ours; prints the tiers, one per line.
-TIERS=$(rule_lines "${STAGE}/rules.conf" | awk '
+# Every non-comment line must be exactly one of ours; prints `tier id action`
+# per rule.
+if ! TIERS=$(awk '
+	/^[ \t]*(#|$)/ { next }
 	{
 		if ($0 !~ /^SecRule REMOTE_ADDR "@ipMatchFromFile threat-blocklist-[a-z]+[.]txt" "id:514[0-9][0-9],phase:1,(deny,status:403|pass),log,msg:\047threat blocklist [a-z]+( [(]log only[)])?\047,tag:\047threat-blocklist\/[a-z]+\047"$/) {
 			printf "invalid rule: %s\n", $0 > "/dev/stderr"; status = 1; next
 		}
 		file = $0; sub(/^SecRule REMOTE_ADDR "@ipMatchFromFile threat-blocklist-/, "", file); sub(/[.]txt".*$/, "", file)
 		id = $0; sub(/^.*"id:/, "", id); sub(/,.*$/, "", id)
+		action = ($0 ~ /,phase:1,pass,/) ? "pass" : "deny"
+		logonly = ($0 ~ /[(]log only[)]/) ? "pass" : "deny"
 		tag = $0; sub(/^.*tag:\047threat-blocklist\//, "", tag); sub(/\047"$/, "", tag)
 		msg = $0; sub(/^.*msg:\047threat blocklist /, "", msg); sub(/( [(]log only[)])?\047,tag:.*$/, "", msg)
-		if (file != tag || file != msg) { printf "tier names differ in: %s\n", $0 > "/dev/stderr"; status = 1; next }
+		if (file != tag || file != msg || action != logonly) { printf "inconsistent rule: %s\n", $0 > "/dev/stderr"; status = 1; next }
 		if ((id in ids) || (file in tiers)) { printf "duplicate id or tier: %s\n", $0 > "/dev/stderr"; status = 1; next }
-		ids[id] = 1; tiers[file] = 1; print file
+		ids[id] = 1; tiers[file] = 1; print file, id, action
 	}
 	END { exit status }
-' 2>"${STAGE}/.errors")
-if [ $? -ne 0 ]
+' "${DOWNLOADS}/rules" 2>"${DOWNLOADS}/errors")
 then
 	echo "${NAME}: rules from ${URL} are not the expected form; keeping previous rules."
-	head -5 "${STAGE}/.errors"
+	head -5 "${DOWNLOADS}/errors"
 	exit 1
 fi
-rm -f "${STAGE}/.errors"
 
-for TIER in ${TIERS}
+# rules.conf is written here, from the template, never copied from the download.
+printf '# threat-blocklist etag=%s\n' "${ETAG}" > "${STAGE}/rules.conf"
+printf '%s\n' "${TIERS}" | while read -r TIER ID ACTION
+do
+	[ -n "${TIER}" ] || continue
+	if [ "${ACTION}" = pass ]
+	then
+		DISRUPTIVE="pass"; NOTE=" (log only)"
+	else
+		DISRUPTIVE="deny,status:403"; NOTE=""
+	fi
+	printf 'SecRule REMOTE_ADDR "@ipMatchFromFile threat-blocklist-%s.txt" "id:%s,phase:1,%s,log,msg:\047threat blocklist %s%s\047,tag:\047threat-blocklist/%s\047"\n' \
+		"${TIER}" "${ID}" "${DISRUPTIVE}" "${TIER}" "${NOTE}" "${TIER}" >> "${STAGE}/rules.conf"
+done
+
+for TIER in $(printf '%s\n' "${TIERS}" | awk 'NF { print $1 }')
 do
 	LIST="${STAGE}/threat-blocklist-${TIER}.txt"
-	if ! fetch "${URL}/${TIER}" "${LIST}"
-	then
-		echo "${NAME}: pull of ${URL}/${TIER} failed; keeping previous rules."
-		exit 1
-	fi
+	fetch "${URL}/${TIER}" "${LIST}" || exit 1
 	if [ "$(etag_of "${LIST}")" != "${ETAG}" ]
 	then
 		echo "${NAME}: list '${TIER}' is not from the same render as the rules (etag); keeping previous rules."
@@ -256,5 +293,5 @@ then
 	echo "${NAME}: could not replace ${DIR}; keeping previous rules."
 	exit 1
 fi
-echo "${NAME}: rules updated (tiers: $(printf '%s' "${TIERS}" | tr '\n' ',')). Should reload."
+echo "${NAME}: rules updated (tiers: $(printf '%s\n' "${TIERS}" | awk 'NF { printf "%s%s", sep, $1; sep = "," }')). Should reload."
 exit 0

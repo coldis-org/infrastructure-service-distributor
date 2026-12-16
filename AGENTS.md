@@ -47,7 +47,7 @@ docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:r
 Run it on any change to `nginx_update_threat_blocklist`, `nginx_threat_blocklist_check` or the
 `threat-blocklist*` files, and record the result in the local check (`tests=<passed>/<run>`).
 
-The ModSecurity threat-blocklist test runs the same way (no network), against
+The ModSecurity threat-blocklist test runs the same way (needs network once, for openssl), against
 `nginx_update_threat_blocklist_modsecurity`, the image's ModSecurity configuration and CRS: rules
 and per-tier lists pulled, refused updates, deny and log-only tiers, an intranet location, a
 location with ModSecurity off:
@@ -138,8 +138,9 @@ Run it on any change to the `pg` image, and record the result the same way.
   servers). `nginx_update_threat_blocklist_modsecurity` (`THREAT_BLOCKLIST_MODSECURITY_URL`) installs
   rules in `/etc/modsecurity.d/threat-blocklist`, loaded at http level, so they apply to every
   location where ModSecurity is on, intranet `allow` lists included, and to none where it is off or
-  in `DetectionOnly`. Rule ids 514xx are reserved for it. A log-only tier is logged at `info`, so it
-  shows only with `LOG_LEVEL=info`.
+  in `DetectionOnly`. Rule ids 514xx are reserved for it. It pulls over https only and writes
+  `rules.conf` from its own template (only tier, id and action come from the service). A log-only
+  tier is logged at `info`, so it shows only with `LOG_LEVEL=info`.
 - **`security-internet.conf` lets 4xx responses through without the CRS response-body leak
   checks** (rule 50220 removes the rules tagged `attack-disclosure` when the status is 4xx); 5xx
   and 2xx keep them, and `security-intranet.conf` scans every status. A virtual host undoes it

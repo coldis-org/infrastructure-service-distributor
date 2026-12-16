@@ -1,7 +1,8 @@
 #!/bin/sh
+set -eu
 
 # Validates a threat blocklist file and prints the offending lines (with line
-# numbers). Exits 0 when every line is valid, 1 otherwise, 2 on usage errors.
+# numbers). Exits 0 when every line is valid, 1 otherwise, 64 on usage errors.
 #
 #   nginx_threat_blocklist_check [--plain] <file>
 #
@@ -23,7 +24,7 @@ fi
 if [ $# -ne 1 ] || [ ! -r "${1}" ]
 then
 	echo "usage: nginx_threat_blocklist_check [--plain] <file>" >&2
-	exit 2
+	exit 64
 fi
 
 exec awk -v plain="${PLAIN}" '

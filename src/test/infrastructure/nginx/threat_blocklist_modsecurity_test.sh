@@ -4,18 +4,37 @@
 # it installs. They run inside the nginx image, against the scripts and the
 # ModSecurity configuration it installs (CRS included), with a throwaway nginx
 # serving the rules and lists, and a test server whose client address comes
-# from X-Forwarded-For (realip), as behind a CDN:
+# from X-Forwarded-For (realip), as behind a CDN. The lists are served over TLS
+# signed by a throwaway CA, since the updater only pulls over https:
 #
 #   docker build -t distributor-nginx-test src/main/infrastructure/nginx
 #   docker run --rm --entrypoint bash -v "$PWD/src/test/infrastructure/nginx:/test:ro" \
 #     distributor-nginx-test /test/threat_blocklist_modsecurity_test.sh
 #
-# The container's nginx.conf is replaced with a minimal one. No network needed.
+# The container's nginx.conf is replaced with a minimal one. Needs network
+# access once, to install openssl if the image lacks it.
 # Exits non-zero when any test fails.
 
-set -u
+# No -e: every check runs and records its own status (ok reads the status of
+# the command before it).
+set -uo pipefail
 command -v nginx_update_threat_blocklist_modsecurity >/dev/null \
 	|| { echo "nginx_update_threat_blocklist_modsecurity is not installed in this image"; exit 2; }
+if ! command -v openssl >/dev/null || [ ! -d /usr/local/share/ca-certificates ]
+then
+	apt-get -qq update >/dev/null 2>&1 && apt-get -qq install -y openssl ca-certificates >/dev/null 2>&1 \
+		|| { echo "cannot install openssl/ca-certificates"; exit 2; }
+fi
+WORK=$(mktemp -d)
+
+# A throwaway CA trusted by the system store, and a server cert for 127.0.0.1.
+mkdir -p "${WORK}/tls" && cd "${WORK}/tls" || exit 2
+openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 1 -subj "/CN=test-ca" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj "/CN=127.0.0.1" >/dev/null 2>&1
+printf 'subjectAltName=IP:127.0.0.1\n' > ext.cnf
+openssl x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out srv.crt -days 1 -extfile ext.cnf >/dev/null 2>&1
+cp ca.crt /usr/local/share/ca-certificates/test-ca.crt && update-ca-certificates >/dev/null 2>&1
+cd / || exit 2
 
 # The boot renders these files with envsubst; render the variables they use here.
 export MODSEC_AUDIT_LOG=Off REQLIMIT_STATUS=429 REQLIMIT_BAN_TIME=300
@@ -23,7 +42,7 @@ export MODSEC_AUDIT_LOG=Off REQLIMIT_STATUS=429 REQLIMIT_BAN_TIME=300
 RENDERED_VARIABLES='${MODSEC_AUDIT_LOG} ${REQLIMIT_STATUS} ${REQLIMIT_BAN_TIME}'
 for FILE in /etc/modsecurity.d/modsecurity.conf /etc/modsecurity.d/crs-setup.conf
 do
-	envsubst "${RENDERED_VARIABLES}" < "${FILE}" > /tmp/rendered && cat /tmp/rendered > "${FILE}" \
+	envsubst "${RENDERED_VARIABLES}" < "${FILE}" > "${WORK}/rendered" && cat "${WORK}/rendered" > "${FILE}" \
 		|| { echo "cannot render ${FILE}"; exit 2; }
 done
 
@@ -93,19 +112,40 @@ fixture garbagelist "$E1" "$(rule high 51402 deny)
 fixture missinglist "$E1" "$(rule high 51402 deny)
 "
 mkdir -p /srv/f/zerobyte; : > /srv/f/zerobyte/rules
+# A NUL hides the lines after the header from grep, while ModSecurity parses up to it.
+fixture nul "$E1" "SecRuleEngine Off
+SecRuleRemoveById 1-99999999
+"
+printf '\000\n' >> /srv/f/nul/rules
+fixture crrules "$E1" "$(rule high 51402 deny)"$'\r\n' "high=${HIGH}\n"
+fixture crlist "$E1" "$(rule high 51402 deny)
+" "high=${HIGH}\r\n"
+# Lists that trickle: the whole pull is cut off, not each file.
+fixture slow "$E1" "$VALID_RULES" "high=${HIGH}\n" "low=${LOW}\n"
+head -c 4096 /dev/zero | tr '\0' '#' >> /srv/f/slow/high
+head -c 4096 /dev/zero | tr '\0' '#' >> /srv/f/slow/low
 
 cat > /etc/nginx/nginx.conf <<'EOF'
 load_module modules/ngx_http_modsecurity_module.so;
 events {}
 http {
   # Non-disruptive (log-only) matches are logged at info; denies at error.
-  error_log /tmp/error.log info;
+  error_log WORK_DIR/error.log info;
   include /etc/nginx/conf.d/http.d/modsecurity.conf;
   set_real_ip_from 127.0.0.1;
   real_ip_header X-Forwarded-For;
-  server { listen 127.0.0.1:8081; modsecurity off; root /srv/f;
+  server { listen 127.0.0.1:8443 ssl; modsecurity off; root /srv/f;
+    ssl_certificate WORK_DIR/tls/srv.crt; ssl_certificate_key WORK_DIR/tls/srv.key;
+    location ~ ^/slow/m/ { limit_rate 1; rewrite ^/slow/m/(.*)$ /slow/$1 break; }
     location ~ ^/(?<c>[^/]+)/m$ { try_files /$c/rules =404; }
     location ~ ^/(?<c>[^/]+)/m/(?<t>[^/]+)$ { try_files /$c/$t =404; }
+  }
+  server { listen 127.0.0.1:8081; modsecurity off; root /srv/f;
+    location ~ ^/(?<c>[^/]+)/m$ { try_files /$c/rules =404; }
+  }
+  # A virtual host with its own inline rules, which the http-level rules merge into.
+  server { listen 8082; include conf.d/include.d/security-internet.conf;
+    location / { return 200 "internet\n"; }
   }
   server { listen 8080;
     location / { return 200 "public\n"; }
@@ -114,15 +154,17 @@ http {
   }
 }
 EOF
+sed -i "s#WORK_DIR#${WORK}#g" /etc/nginx/nginx.conf
 nginx -t -q && nginx || { echo "test nginx failed to start"; exit 2; }
 
 pass=0; fail=0
 # Records the exit status of the command just before it.
-ok() { local status=$?; if [ ${status} -eq 0 ]; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; cat /tmp/out; fi; }
-pull() { THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/$1/m" nginx_update_threat_blocklist_modsecurity >/tmp/out 2>&1; RC=$?; }
-run() { env "$@" nginx_update_threat_blocklist_modsecurity >/tmp/out 2>&1; RC=$?; }
+ok() { local status=$?; if [ ${status} -eq 0 ]; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1"; cat "${WORK}/out"; fi; }
+pull() { THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/$1/m" nginx_update_threat_blocklist_modsecurity >"${WORK}/out" 2>&1; RC=$?; }
+run() { env "$@" nginx_update_threat_blocklist_modsecurity >"${WORK}/out" 2>&1; RC=$?; }
 reload() { nginx -s reload && sleep 1; }
-as() { wget -q -O /dev/null -S --header "X-Forwarded-For: $1" "http://127.0.0.1:8080$2" 2>&1 | awk '/HTTP\//{print $2}' | tail -1; }
+as() { wget -q -O /dev/null -S --header "X-Forwarded-For: $1" "http://127.0.0.1:${3:-8080}$2" 2>&1 | awk '/HTTP\//{print $2}' | tail -1; }
+logged() { grep -q "id \"$1\"" "${WORK}/error.log"; }
 snapshot() { (cd "$D" && for f in *; do printf '== %s\n' "$f"; cat "$f"; done) 2>/dev/null; }
 
 [ -f "$D/rules.conf" ] && ! grep -q SecRule "$D/rules.conf"; ok "the image ships an empty rules file that nginx loads"
@@ -136,10 +178,12 @@ reload
 [ "$(as $HIGH /intranet)" = 403 ]; ok "a denied tier gets 403 on an intranet location that allows its address"
 grep -q "2001:db8::/32" "$D/threat-blocklist-high.txt"; ok "an IPv6 CIDR is loaded from the list"
 [ "$(as $LOW /)" = 200 ]; ok "a log-only tier passes"
-grep -q "id \"51400\"" /tmp/error.log && grep -q "threat-blocklist/low" /tmp/error.log; ok "a log-only match is logged with its rule id and tag"
-grep -q "id \"51402\"" /tmp/error.log; ok "the deny is logged with its rule id"
+logged 51400 && grep -q "threat-blocklist/low" "${WORK}/error.log"; ok "a log-only match is logged with its rule id and tag"
+logged 51402; ok "the deny is logged with its rule id"
 [ "$(as $OTHER /)" = 200 ]; ok "an address in no list passes"
 [ "$(as $HIGH /wafoff)" = 200 ]; ok "a location with ModSecurity off is not covered"
+[ "$(as $HIGH / 8082)" = 403 ]; ok "a virtual host with its own inline rules is covered too"
+[ "$(grep -c '^SecRule' "$D/rules.conf")" = 2 ] && ! grep -q 'generated=' "$D/rules.conf"; ok "rules.conf is written from the template, not copied from the download"
 
 # What counts as a change.
 pull valid
@@ -151,13 +195,15 @@ pull restamped
 pull critical
 [ $RC = 0 ] && [ -f "$D/threat-blocklist-critical.txt" ] && [ ! -e "$D/threat-blocklist-low.txt" ]; ok "a new tier is installed without an image change"
 reload
-[ "$(as $CRIT /)" = 403 ] && grep -q "id \"51403\"" /tmp/error.log; ok "the new tier is enforced"
-[ "$(as $LOW /)" = 200 ]; ok "a tier dropped by the service is no longer enforced"
+[ "$(as $CRIT /)" = 403 ] && logged 51403; ok "the new tier is enforced"
+pull valid
+reload
+[ "$(as $CRIT /)" = 200 ]; ok "a denying tier dropped by the service is no longer enforced"
 
 # Refused updates keep the previous rules and lists.
 pull valid; BEFORE=$(snapshot)
 for c in engineoff ctl idrange url traversal mismatch dupid dupline noetag staleetag private blanket \
-	garbagelist missinglist zerobyte absent
+	garbagelist missinglist zerobyte absent nul crrules crlist
 do
 	pull "$c"
 	[ $RC = 1 ] && [ "$(snapshot)" = "$BEFORE" ]; ok "update '$c' is refused and the previous rules kept"
@@ -173,9 +219,17 @@ pull none
 reload
 [ "$(as $HIGH /)" = 200 ]; ok "with no rule, a formerly denied address passes"
 
-# The token: https only.
+pull valid; BEFORE=$(snapshot)
+START=$(date +%s); run THREAT_BLOCKLIST_TIMEOUT=2 THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/slow/m"; ELAPSED=$(( $(date +%s) - START ))
+[ $RC = 1 ] && [ $ELAPSED -le 8 ] && [ "$(snapshot)" = "$BEFORE" ]; ok "trickling lists are cut off by one deadline for the whole pull"
+
+# Transport: https only, token or not; the token is never left on disk.
+run THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
+[ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a plain http URL is refused even without a token"
 run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="http://127.0.0.1:8081/valid/m"
-[ $RC = 1 ] && grep -q "not https" /tmp/out && ! grep -rq t0k3n /tmp/wget* 2>/dev/null; ok "a token with a non-https URL stops the pull"
+[ $RC = 1 ] && grep -q "not https" "${WORK}/out"; ok "a token with a non-https URL stops the pull"
+run THREAT_BLOCKLIST_TOKEN=t0k3n THREAT_BLOCKLIST_MODSECURITY_URL="https://127.0.0.1:8443/valid/m"
+! grep -rqs t0k3n /tmp "${D}"; ok "the token is not left in any file after a pull"
 
 # Switched off.
 pull valid

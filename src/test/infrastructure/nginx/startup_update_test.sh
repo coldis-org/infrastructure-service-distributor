@@ -20,7 +20,8 @@ pass=0; fail=0
 record() { CONDITION_STATUS=$?; if [ "${CONDITION_STATUS}" = 0 ]; then pass=$((pass+1)); echo "PASS: ${1}"; else fail=$((fail+1)); echo "FAIL: ${1}"; fi; }
 
 # A dig stand-in, ahead of /usr/bin in PATH: answers siteN.<subdomain>.<host> with 10.9.0.N after
-# DIG_DELAY seconds, and records whether cron was running at the time.
+# DIG_DELAY seconds, and records whether cron was running at the time. With DIG_TXT set, site7 has
+# no address, only a TXT record with that value.
 CRON_SEEN_FILE=/tmp/cron_seen_during_update
 cat > /usr/local/bin/dig <<'EOF'
 #!/bin/sh
@@ -30,6 +31,11 @@ then
 fi
 sleep "${DIG_DELAY:-0}"
 HOST_NUMBER=$(echo "${2}" | sed 's/^site\([0-9]*\)\..*/\1/')
+if [ -n "${DIG_TXT}" ] && [ "${HOST_NUMBER}" = 7 ]
+then
+	[ "${3}" = TXT ] && printf '"%s"\n' "${DIG_TXT}"
+	exit 0
+fi
 echo "10.9.0.${HOST_NUMBER}"
 EOF
 chmod 755 /usr/local/bin/dig
@@ -52,6 +58,32 @@ cp "${NET_CONF_FILE}" /tmp/access-intranet.expected
 [ "$(grep -c "\"intranet\";" /tmp/networks.expected)" = 200 ]; record "a run adds every resolved host to networks.conf"
 [ "$(grep -c "^allow 10\.9\.0\." /tmp/access-intranet.expected)" = 200 ]; record "a run allows every resolved host in access-intranet.conf"
 [ -z "$(leftovers)" ]; record "a run leaves no sed backup, work directory or temporary copy"
+
+# A block in a TXT record goes in both files. Anything else leaves both files as if the entry did
+# not exist: a range too wide, public, misaligned or invalid, and text made to pass the check (the
+# echo of dash turns the \012 that dig prints into a line break) or to end the sed command.
+DIG_TXT=10.8.0.32/28 nginx_update_nets >/tmp/out_block 2>&1
+grep -qx "allow 10\.8\.0\.32/28;" "${NET_CONF_FILE}"; record "a block in a TXT record is allowed in access-intranet.conf"
+grep -q "10\.8\.0\.32/28.*\"intranet\";" "${NETWORKS_CONF_FILE}"; record "a block in a TXT record is added to networks.conf"
+for VALID_BLOCK in 10.8.0.0/24 10.8.0.37/32
+do
+	DIG_TXT=${VALID_BLOCK} nginx_update_nets >/tmp/out_block 2>&1
+	grep -qxF "allow ${VALID_BLOCK};" "${NET_CONF_FILE}"; record "a TXT record with ${VALID_BLOCK} is allowed"
+done
+DIG_TXT=none nginx_update_nets >/tmp/out_block 2>&1
+grep -qF "[WARN] Ignored TXT record of entry 7 (intranet): none" /tmp/out_block; record "an ignored TXT record is logged"
+grep -qx "allow 127\.1\.0\.7;" "${NET_CONF_FILE}"; record "an ignored TXT record leaves the placeholder of the entry"
+cp "${NET_CONF_FILE}" /tmp/access-intranet.without_entry
+cp "${NETWORKS_CONF_FILE}" /tmp/networks.without_entry
+for INVALID_BLOCK in 0.0.0.0/0 10.8.0.0/16 10.8.0.0/23 10.8.0.32/33 999.8.0.32/28 10.8.0.32 999.8.0.32 100.8.0.0/24 172.32.0.0/24 \
+	10.8.0.37/28 10.8.0.08/29 '0.0.0.0/0; #\0129.8.0.0/24' '10.8.0.32/28\n0.0.0.0/0' \
+	'10.8.0.32/28|e#' '10.8.0.32/28; allow all'
+do
+	DIG_TXT=${INVALID_BLOCK} nginx_update_nets >/tmp/out_block 2>&1
+	cmp -s "${NET_CONF_FILE}" /tmp/access-intranet.without_entry && cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.without_entry
+	record "a TXT record with ${INVALID_BLOCK} is ignored"
+done
+nginx_update_nets >/tmp/out_block 2>&1
 
 # A changed file is replaced by a rename (a new inode), not rewritten in place, and keeps the
 # owner and mode it had.

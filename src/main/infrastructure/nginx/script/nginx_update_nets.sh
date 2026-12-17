@@ -70,6 +70,21 @@ replace_config_file() {
 	fi
 }
 
+# If the argument is a network block (CIDR) that a siteN TXT record may hold: private, from /24 to
+# /32 and starting at its first address, so a mistyped record can neither break the configuration
+# nor open a list to public addresses or to more than 256. A TXT record holds any text: the characters are checked first,
+# on the value as it will be used.
+is_network_block() {
+	case "${1}" in
+		''|*[!0-9./]*) return 1 ;;
+		10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+		*) return 1 ;;
+	esac
+	printf '%s\n' "${1}" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(2[4-9]|3[0-2])$' || return 1
+	LAST_OCTET=${1##*.}
+	[ $(( ${LAST_OCTET%/*} % (1 << (32 - ${1#*/})) )) -eq 0 ]
+}
+
 # Prepares network config.
 NETWORKS_CONF_FILE=${GENERAL_CONF_FILE_PATH}/networks.conf
 if [ ! -f ${NETWORKS_CONF_FILE} ]
@@ -244,8 +259,19 @@ if (\$${NET}_header_check = \"${NET}-not-checked\") {
 			# If the Intranet IP is valid.
 			NET_IP=$( dig +short site${HOST_NUMBER}.${NET_SUBDOMAIN}.${HOST_NAME} | tail -1 )
 			
-		    # If the IP is valid.
-			if expr "${NET_IP}" : '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null; then
+			# Without an address, the entry may be a whole block, in a TXT record: one block per entry.
+			if [ -z "${NET_IP}" ]
+			then
+				NET_IP=$( dig +short "site${HOST_NUMBER}.${NET_SUBDOMAIN}.${HOST_NAME}" TXT | sort | tail -1 | tr -d '"' )
+				if [ -n "${NET_IP}" ] && ! is_network_block "${NET_IP}"
+				then
+					printf 'nginx_update_nets: [WARN] Ignored TXT record of entry %s (%s): %s\n' "${HOST_NUMBER}" "${NET}" "${NET_IP}"
+					NET_IP=
+				fi
+			fi
+			
+		    # If the IP, or the block, is valid.
+			if expr "${NET_IP}" : '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null || is_network_block "${NET_IP}"; then
 			
 				# Replaces them in the net file. Get the next line after entry from file.
 				NEW_HOST_CONFIG="allow ${NET_IP};"

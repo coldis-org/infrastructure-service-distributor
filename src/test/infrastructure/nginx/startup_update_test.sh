@@ -74,12 +74,13 @@ DIG_TXT=none nginx_update_nets >/tmp/out_block 2>&1
 grep -qF "[WARN] Ignored TXT record of entry 7 (intranet): none" /tmp/out_block; record "an ignored TXT record is logged"
 grep -qx "allow 127\.1\.0\.7;" "${NET_CONF_FILE}"; record "an ignored TXT record leaves the placeholder of the entry"
 cp "${NET_CONF_FILE}" /tmp/access-intranet.without_entry
+cp "${NETWORKS_CONF_FILE}" /tmp/networks.without_entry
 for INVALID_BLOCK in 0.0.0.0/0 10.8.0.0/16 10.8.0.0/23 10.8.0.32/33 999.8.0.32/28 10.8.0.32 999.8.0.32 100.8.0.0/24 172.32.0.0/24 \
 	10.8.0.37/28 10.8.0.08/29 '0.0.0.0/0; #\0129.8.0.0/24' '10.8.0.32/28\n0.0.0.0/0' \
 	'10.8.0.32/28|e#' '10.8.0.32/28; allow all'
 do
 	DIG_TXT=${INVALID_BLOCK} nginx_update_nets >/tmp/out_block 2>&1
-	cmp -s "${NET_CONF_FILE}" /tmp/access-intranet.without_entry && ! grep -qF "${INVALID_BLOCK}" "${NETWORKS_CONF_FILE}"
+	cmp -s "${NET_CONF_FILE}" /tmp/access-intranet.without_entry && cmp -s "${NETWORKS_CONF_FILE}" /tmp/networks.without_entry
 	record "a TXT record with ${INVALID_BLOCK} is ignored"
 done
 nginx_update_nets >/tmp/out_block 2>&1

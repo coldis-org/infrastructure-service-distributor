@@ -72,7 +72,7 @@ replace_config_file() {
 
 # If the argument is a network block (CIDR) that a siteN TXT record may hold: private, from /24 to
 # /32 and starting at its first address, so a mistyped record can neither break the configuration
-# nor open a list to other addresses. A TXT record holds any text: the characters are checked first,
+# nor open a list to public addresses or to more than 256. A TXT record holds any text: the characters are checked first,
 # on the value as it will be used.
 is_network_block() {
 	case "${1}" in

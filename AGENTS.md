@@ -8,7 +8,7 @@ with LDAP authentication, and an Apache httpd with ModSecurity. No application c
 
 Image layering: `nginx` copies the `os_*` scripts out of `coldis/infrastructure-os` in a build
 stage and builds on the official `nginx` image; `nginx-config` builds `FROM` a released `nginx`
-image (`coldis/infrastructure-service-distributor-nginx:1.9.9`). `layer4`, `pg` and `web` build
+image (`coldis/infrastructure-service-distributor-nginx:1.9.24`). `layer4`, `pg` and `web` build
 on upstream images (`haproxy:2.3.7`, `alpine:3.24.3`, `httpd:2.4.48-buster`).
 
 ## Layout
@@ -17,7 +17,7 @@ All under `src/main/infrastructure/`.
 
 | Path | Holds |
 |------|-------|
-| `nginx/` | nginx `NGINX_VERSION` (1.30.8) + ModSecurity, VTS, NDK, set-misc; the official base image also ships njs (`nginx-module-njs`, versioned with the `nginx:${NGINX_VERSION}` tag) in `/etc/nginx/modules`, not loaded: enable it with `load_module modules/ngx_http_js_module.so;` in `nginx.conf`; OWASP CRS `CRS_VERSION` (4.31.0) rules downloaded at build into `/etc/modsecurity.d/crs`; `config/nginx`, `config/modsecurity` (`crs-setup.conf` with the local settings, next to the upstream `crs-setup.conf.example` it is diffed against), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
+| `nginx/` | nginx `NGINX_VERSION` (1.30.9) + ModSecurity, VTS, NDK, set-misc; the official base image also ships njs (`nginx-module-njs`, versioned with the `nginx:${NGINX_VERSION}` tag) in `/etc/nginx/modules`, not loaded: enable it with `load_module modules/ngx_http_js_module.so;` in `nginx.conf`; OWASP CRS `CRS_VERSION` (4.31.0) rules downloaded at build into `/etc/modsecurity.d/crs`; `config/nginx`, `config/modsecurity` (`crs-setup.conf` with the local settings, next to the upstream `crs-setup.conf.example` it is diffed against), `html/`, `script/nginx_*.sh`, `cron/nginx_jobs` |
 | `nginx-config/` | Adds `nginx_expose_conf` and an extra `vhost.d/config.conf` on top of `nginx` |
 | `layer4/` | haproxy: `config/*.cfg`, `script/haproxy_*.sh`, `cron/haproxy_jobs`, `rsyslog.conf` |
 | `pg/` | pgbouncer `PGBOUNCER_VERSION` (1.26.1, Alpine, `--with-ldap --with-cares`): `config/pgbouncer.ini`, `script/pgbouncer_*.sh`, `patch/*.patch` (applied to the source before the build; `pool-stats.patch` adds the admin command `SHOW POOL_STATS`, the `SHOW STATS_TOTALS` counters per database/user pair) |

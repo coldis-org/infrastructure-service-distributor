@@ -1,5 +1,5 @@
 # From Nginx image.
-ARG NGINX_VERSION=1.30.8
+ARG NGINX_VERSION=1.30.9
 ARG BUILD_PROC=16 
 
 # From Debian.
@@ -105,7 +105,7 @@ RUN wget --quiet https://github.com/openresty/set-misc-nginx-module/archive/refs
     && mv *set-misc* set-misc
 	
 # Builds NGINX.
-ARG NGINX_SHA256=f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1
+ARG NGINX_SHA256=ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039
 RUN wget --quiet https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz \
 	&& echo "${NGINX_SHA256}  nginx-${NGINX_VERSION}.tar.gz" | sha256sum -c - \
 	&& tar -xvzf nginx-${NGINX_VERSION}.tar.gz \
